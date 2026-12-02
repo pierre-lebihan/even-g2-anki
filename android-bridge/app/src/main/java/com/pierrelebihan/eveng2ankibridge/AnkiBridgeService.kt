@@ -586,6 +586,26 @@ class AnkiBridgeService : Service() {
         return if (file.exists() && file.canRead()) file else null
     }
 
+    private fun findSafMediaDocument(filename: String): DocumentFile? {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val treeUriStr = prefs.getString(PREF_MEDIA_TREE_URI, null) ?: return null
+        val treeDoc = DocumentFile.fromTreeUri(this, Uri.parse(treeUriStr)) ?: return null
+        val direct = treeDoc.findFile(filename)
+        if (direct != null && direct.exists()) return direct
+        val subMedia = treeDoc.findFile("collection.media")?.findFile(filename)
+        if (subMedia != null && subMedia.exists()) return subMedia
+        return null
+    }
+
+    private fun findDirectExternalMediaFile(filename: String): File? {
+        val extRoot = Environment.getExternalStorageDirectory()
+        val candidates = listOf(
+            File(extRoot, "AnkiDroid/collection.media/$filename"),
+            File(extRoot, "Android/data/com.ichi2.anki/files/AnkiDroid/collection.media/$filename")
+        )
+        return candidates.firstOrNull { it.exists() && it.canRead() }
+    }
+
     private fun stopNativeMedia() {
         synchronized(mediaLock) {
             val mp = mediaPlayer ?: return
@@ -610,6 +630,29 @@ class AnkiBridgeService : Service() {
             .build()
 
         if (!filename.isNullOrBlank() && !filename.contains("..")) {
+            // 1. Live SAF folder (/AnkiDroid or /AnkiDroid/collection.media)
+            val safDoc = findSafMediaDocument(filename)
+            if (safDoc != null) {
+                return startMediaPlayer { mp ->
+                    mp.setAudioAttributes(attrs)
+                    mp.setDataSource(this, safDoc.uri)
+                    mp.prepare()
+                    mp.start()
+                }
+            }
+
+            // 2. Direct /sdcard/AnkiDroid/collection.media fallback
+            val directFile = findDirectExternalMediaFile(filename)
+            if (directFile != null) {
+                return startMediaPlayer { mp ->
+                    mp.setAudioAttributes(attrs)
+                    mp.setDataSource(directFile.absolutePath)
+                    mp.prepare()
+                    mp.start()
+                }
+            }
+
+            // 3. App-local mirrored media fallback
             val localFile = resolveAppMediaFile(filename)
             if (localFile != null) {
                 return startMediaPlayer { mp ->
@@ -617,21 +660,6 @@ class AnkiBridgeService : Service() {
                     mp.setDataSource(localFile.absolutePath)
                     mp.prepare()
                     mp.start()
-                }
-            }
-
-            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val treeUriStr = prefs.getString(PREF_MEDIA_TREE_URI, null)
-            if (!treeUriStr.isNullOrBlank()) {
-                val treeDoc = DocumentFile.fromTreeUri(this, Uri.parse(treeUriStr))
-                val doc = treeDoc?.findFile(filename)
-                if (doc != null && doc.exists()) {
-                    return startMediaPlayer { mp ->
-                        mp.setAudioAttributes(attrs)
-                        mp.setDataSource(this, doc.uri)
-                        mp.prepare()
-                        mp.start()
-                    }
                 }
             }
         }
@@ -707,42 +735,31 @@ class AnkiBridgeService : Service() {
         val ext = if (dotIdx >= 0) filename.substring(dotIdx).lowercase(Locale.US) else ""
         val mime = MIME_TYPES[ext] ?: "application/octet-stream"
 
-        // 1. App-local mirrored media directory (no scoped-storage prompt required)
+        // 1. Live SAF folder (/AnkiDroid or /AnkiDroid/collection.media)
+        val safDoc = findSafMediaDocument(filename)
+        if (safDoc != null) {
+            val totalLen = safDoc.length()
+            contentResolver.openInputStream(safDoc.uri)?.use { stream ->
+                sendStreamResponse(output, stream, totalLen, mime, isHead, rangeHeader)
+                return
+            }
+        }
+
+        // 2. Direct /sdcard/AnkiDroid/collection.media fallback
+        val directFile = findDirectExternalMediaFile(filename)
+        if (directFile != null) {
+            FileInputStream(directFile).use { stream ->
+                sendStreamResponse(output, stream, directFile.length(), mime, isHead, rangeHeader)
+                return
+            }
+        }
+
+        // 3. App-local mirrored media directory fallback
         val appLocalFile = resolveAppMediaFile(filename)
         if (appLocalFile != null) {
             FileInputStream(appLocalFile).use { stream ->
                 sendStreamResponse(output, stream, appLocalFile.length(), mime, isHead, rangeHeader)
                 return
-            }
-        }
-
-        // 2. Try SAF persisted collection.media folder
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val treeUriStr = prefs.getString(PREF_MEDIA_TREE_URI, null)
-        if (!treeUriStr.isNullOrBlank()) {
-            val treeDoc = DocumentFile.fromTreeUri(this, Uri.parse(treeUriStr))
-            val doc = treeDoc?.findFile(filename)
-            if (doc != null && doc.exists()) {
-                val totalLen = doc.length()
-                contentResolver.openInputStream(doc.uri)?.use { stream ->
-                    sendStreamResponse(output, stream, totalLen, mime, isHead, rangeHeader)
-                    return
-                }
-            }
-        }
-
-        // 2. Fallback to standard AnkiDroid external paths
-        val extRoot = Environment.getExternalStorageDirectory()
-        val candidates = listOf(
-            File(extRoot, "AnkiDroid/collection.media/$filename"),
-            File(extRoot, "Android/data/com.ichi2.anki/files/AnkiDroid/collection.media/$filename")
-        )
-        for (file in candidates) {
-            if (file.exists() && file.canRead()) {
-                FileInputStream(file).use { stream ->
-                    sendStreamResponse(output, stream, file.length(), mime, isHead, rangeHeader)
-                    return
-                }
             }
         }
 

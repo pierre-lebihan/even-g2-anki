@@ -9,10 +9,13 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
 
 class MainActivity : Activity() {
 
@@ -66,7 +69,7 @@ class MainActivity : Activity() {
         }
 
         mediaButton = Button(this).apply {
-            text = "3. Dossier audio alternatif (optionnel)"
+            text = "3. Connecter le dossier AnkiDroid (audio auto)"
             setOnClickListener { pickMediaFolder() }
         }
 
@@ -126,6 +129,19 @@ class MainActivity : Activity() {
     private fun pickMediaFolder() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val extRoot = Environment.getExternalStorageDirectory()
+                val docId = if (File(extRoot, "AnkiDroid/collection.media").exists()) {
+                    "primary:AnkiDroid/collection.media"
+                } else {
+                    "primary:AnkiDroid"
+                }
+                val initialUri = DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    docId
+                )
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri)
+            }
         }
         startActivityForResult(intent, REQ_MEDIA_TREE)
     }
@@ -177,9 +193,9 @@ class MainActivity : Activity() {
             appendLine("Permission AnkiDroid : ${if (ankiOk) "OK" else "À autoriser"}")
             appendLine("Serveur HTTP 127.0.0.1:${AnkiBridgeService.PORT} : ${if (running) "ACTIF" else "Arrêté"}")
             val audioLabel = when {
-                localCount > 0 -> "$localCount fichiers prêts ✓"
-                mediaUri != null -> "Dossier connecté ✓"
-                else -> "En attente de synchro audio"
+                mediaUri != null -> "Dossier AnkiDroid connecté (synchro auto) ✓"
+                localCount > 0 -> "$localCount fichiers locaux prêts ✓"
+                else -> "Appuyer sur (3) pour connecter le dossier"
             }
             append("Audio hors-ligne : $audioLabel")
         }
@@ -187,5 +203,10 @@ class MainActivity : Activity() {
         permButton.isEnabled = !ankiOk
         permButton.text = if (ankiOk) "1. AnkiDroid autorisé ✓" else "1. Autoriser l'accès à AnkiDroid"
         serviceButton.text = if (running) "2. Arrêter le pont (127.0.0.1:8765)" else "2. Démarrer le pont (127.0.0.1:8765)"
+        mediaButton.text = if (mediaUri != null) {
+            "3. Dossier AnkiDroid connecté ✓ (changer)"
+        } else {
+            "3. Connecter le dossier AnkiDroid (audio auto)"
+        }
     }
 }

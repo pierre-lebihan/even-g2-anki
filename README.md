@@ -97,7 +97,7 @@ The web app automatically tries `http://127.0.0.1:8765` (the Android AnkiDroid B
 3. Open **Even G2 Anki Bridge** on the phone:
    - Tap **1. Autoriser l'accès à AnkiDroid**
    - Verify **2. Serveur HTTP 127.0.0.1:8765 : ACTIF**
-   - *(Optional, for audio)* Tap **3. Choisir le dossier audio AnkiDroid** and pick AnkiDroid's `collection.media` folder.
+   - *(Automatic live audio)* Tap **3. Connecter le dossier AnkiDroid (audio auto)** — the picker opens directly on `/AnkiDroid` (use the official AnkiDroid GitHub "full" release if you store your collection in `/AnkiDroid` outside `Android/data/` so Android lets you grant persistent folder access in one tap).
 4. Package & sideload the `.ehpk` into Even Hub beta (`npm run build && npx evenhub pack app.json ./dist -o even-g2-anki.ehpk`) to run 100% offline anywhere without a computer.
 
 ---
