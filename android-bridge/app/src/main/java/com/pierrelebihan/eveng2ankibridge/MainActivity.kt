@@ -188,11 +188,15 @@ class MainActivity : Activity() {
         val mediaUri = getSharedPreferences(AnkiBridgeService.PREFS_NAME, Context.MODE_PRIVATE)
             .getString(AnkiBridgeService.PREF_MEDIA_TREE_URI, null)
         val localCount = countLocalMediaFiles()
+        val liveAnkiMediaDir = File(Environment.getExternalStorageDirectory(), "AnkiDroid/collection.media")
+        val hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+        val liveDirReady = hasAllFiles && liveAnkiMediaDir.exists() && liveAnkiMediaDir.canRead()
 
         statusText.text = buildString {
             appendLine("Permission AnkiDroid : ${if (ankiOk) "OK" else "À autoriser"}")
             appendLine("Serveur HTTP 127.0.0.1:${AnkiBridgeService.PORT} : ${if (running) "ACTIF" else "Arrêté"}")
             val audioLabel = when {
+                liveDirReady -> "Dossier /AnkiDroid connecté en direct ✓"
                 mediaUri != null -> "Dossier AnkiDroid connecté (synchro auto) ✓"
                 localCount > 0 -> "$localCount fichiers locaux prêts ✓"
                 else -> "Appuyer sur (3) pour connecter le dossier"
@@ -203,8 +207,8 @@ class MainActivity : Activity() {
         permButton.isEnabled = !ankiOk
         permButton.text = if (ankiOk) "1. AnkiDroid autorisé ✓" else "1. Autoriser l'accès à AnkiDroid"
         serviceButton.text = if (running) "2. Arrêter le pont (127.0.0.1:8765)" else "2. Démarrer le pont (127.0.0.1:8765)"
-        mediaButton.text = if (mediaUri != null) {
-            "3. Dossier AnkiDroid connecté ✓ (changer)"
+        mediaButton.text = if (liveDirReady || mediaUri != null) {
+            "3. Dossier /AnkiDroid connecté ✓"
         } else {
             "3. Connecter le dossier AnkiDroid (audio auto)"
         }
