@@ -205,6 +205,11 @@ function handleAction(event: InputEvent): void {
   const screen = store.getScreen();
   const action = event.action;
 
+  if (action === 'sync') {
+    void runSync(true);
+    return;
+  }
+
   if (action === 'decks') {
     goToDecksAndRefresh();
     return;
@@ -219,7 +224,6 @@ function handleAction(event: InputEvent): void {
     if (action === 'up') store.moveDeckCursor(-1);
     else if (action === 'down') store.moveDeckCursor(1);
     else if (action === 'primary') void openSelectedDeck();
-    else if (action === 'undo') void runSync(true);
     return;
   }
 
@@ -467,6 +471,15 @@ g2.onStatusChange((status) => {
 
 g2.onGlassesAction((action, detail) => {
   controller.focusDocument();
+  if (action === 'decks') {
+    lastInputBadge.textContent = `glasses (${detail})`;
+    if (store.getScreen() !== 'decks') {
+      goToDecksAndRefresh();
+    } else {
+      void g2.requestExit();
+    }
+    return;
+  }
   controller.triggerFromGlasses(action, detail);
 });
 

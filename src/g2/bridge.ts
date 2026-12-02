@@ -176,34 +176,15 @@ export class G2Bridge {
       this.bridge = bridge;
 
       this.unsubscribeHub = bridge.onEvenHubEvent((event) => {
-        const hasEventPayload = Boolean(event.textEvent || event.listEvent || event.sysEvent);
         const rawEventType =
           event.textEvent?.eventType ??
           event.listEvent?.eventType ??
           event.sysEvent?.eventType;
 
-        if (!hasEventPayload) return;
-        const eventType = rawEventType ?? OsEventTypeList.CLICK_EVENT;
-
-        let action: ControllerAction | null = null;
-        let label = 'G2';
-        if (eventType === OsEventTypeList.CLICK_EVENT) {
-          action = 'primary';
-          label = 'Tap G2 / R1';
-        } else if (eventType === OsEventTypeList.DOUBLE_CLICK_EVENT) {
-          action = 'undo';
-          label = 'Double-tap G2';
-        } else if (eventType === OsEventTypeList.SCROLL_TOP_EVENT) {
-          action = 'up';
-          label = 'Swipe ↑ G2';
-        } else if (eventType === OsEventTypeList.SCROLL_BOTTOM_EVENT) {
-          action = 'down';
-          label = 'Swipe ↓ G2';
-        }
-
-        if (action) {
+        // Ignore single-tap and swipe events on glasses so only double-tap exits cleanly
+        if (rawEventType === OsEventTypeList.DOUBLE_CLICK_EVENT) {
           for (const listener of this.actionListeners) {
-            listener(action, label);
+            listener('decks', 'Double-tap G2 (sortie)');
           }
         }
       });
@@ -425,6 +406,14 @@ export class G2Bridge {
     this.setStatus('connecting', 'Reconnexion au pont Even Hub…');
     if (this.lastPayload) {
       await this.init(this.lastPayload);
+    }
+  }
+
+  async requestExit(): Promise<void> {
+    try {
+      await this.bridge?.shutDownPageContainer(1);
+    } catch {
+      // Ignore exit errors outside glasses host
     }
   }
 

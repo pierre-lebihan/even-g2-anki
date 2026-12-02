@@ -77,12 +77,12 @@ class AnkiControllerService : AccessibilityService() {
             KeyEvent.KEYCODE_L to ("undo" to "L"),
             KeyEvent.KEYCODE_K to ("undo" to "K"),
             KeyEvent.KEYCODE_BUTTON_L1 to ("undo" to "L1"),
-            // Back to decks (-)
+            // Back to decks (-) & Sync (+)
             KeyEvent.KEYCODE_ESCAPE to ("decks" to "Échap"),
-            KeyEvent.KEYCODE_O to ("decks" to "O"),
-            KeyEvent.KEYCODE_N to ("decks" to "N"),
-            KeyEvent.KEYCODE_BUTTON_SELECT to ("decks" to "Select"),
-            KeyEvent.KEYCODE_BUTTON_START to ("decks" to "Start"),
+            KeyEvent.KEYCODE_N to ("decks" to "−"),
+            KeyEvent.KEYCODE_BUTTON_SELECT to ("decks" to "Select (−)"),
+            KeyEvent.KEYCODE_O to ("sync" to "+"),
+            KeyEvent.KEYCODE_BUTTON_START to ("sync" to "Start (+)"),
             // Suspend (L2)
             KeyEvent.KEYCODE_FORWARD_DEL to ("suspend" to "Suppr"),
             KeyEvent.KEYCODE_P to ("suspend" to "P"),

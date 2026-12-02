@@ -12,6 +12,7 @@ export type ControllerAction =
   | 'down'
   | 'undo'
   | 'decks'
+  | 'sync'
   | 'suspend'
   | 'replayAudio';
 

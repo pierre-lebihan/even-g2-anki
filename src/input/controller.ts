@@ -1,6 +1,6 @@
 import type { ControllerAction, KeyBindings } from '../types';
 
-const KEYBINDINGS_STORAGE_KEY = 'even-g2-anki:keybindings:v5';
+const KEYBINDINGS_STORAGE_KEY = 'even-g2-anki:keybindings:v6';
 
 export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   primary: ['Space', 'Enter', 'KeyA', 'KeyG'],
@@ -11,7 +11,8 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   up: ['ArrowUp', 'KeyW', 'KeyC'],
   down: ['ArrowDown', 'KeyS', 'KeyD'],
   undo: ['Backspace', 'KeyZ', 'KeyU', 'KeyL', 'KeyK'],
-  decks: ['Escape', 'KeyO', 'KeyN'],
+  decks: ['Escape', 'KeyN'],
+  sync: ['KeyO', 'F5'],
   suspend: ['Delete', 'KeyP', 'KeyQ'],
   replayAudio: ['KeyV', 'KeyT'],
 };
@@ -25,7 +26,8 @@ export const ACTION_LABELS: Record<ControllerAction, string> = {
   up: 'Monter / Défiler ↑',
   down: 'Descendre / Défiler ↓',
   undo: 'Carte précédente / Annuler (L)',
-  decks: 'Retour aux paquets (− / Start)',
+  decks: 'Retour aux paquets (−)',
+  sync: 'Synchroniser AnkiDroid (+)',
   suspend: 'Suspendre la carte (L2 / Suppr)',
   replayAudio: 'Rejouer le son (R2 / V)',
 };
@@ -53,8 +55,8 @@ const GAMEPAD_BUTTON_MAP: Array<[number, ControllerAction, string]> = [
   [4, 'undo', 'L1'],
   [6, 'suspend', 'L2'],
   [7, 'replayAudio', 'R2'],
-  [8, 'decks', 'Select'],
-  [9, 'decks', 'Start'],
+  [8, 'decks', 'Select (−)'],
+  [9, 'sync', 'Start (+)'],
   [12, 'up', 'D-Pad ↑'],
   [13, 'down', 'D-Pad ↓'],
 ];
@@ -70,6 +72,7 @@ function cloneDefaultBindings(): KeyBindings {
     down: [...DEFAULT_KEY_BINDINGS.down],
     undo: [...DEFAULT_KEY_BINDINGS.undo],
     decks: [...DEFAULT_KEY_BINDINGS.decks],
+    sync: [...DEFAULT_KEY_BINDINGS.sync],
     suspend: [...DEFAULT_KEY_BINDINGS.suspend],
     replayAudio: [...DEFAULT_KEY_BINDINGS.replayAudio],
   };

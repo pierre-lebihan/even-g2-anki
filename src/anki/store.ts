@@ -603,7 +603,7 @@ export class AnkiStore {
         screen: 'decks',
         header: `ANKI  •  ${this.reviewedToday} faites  •  Nouv/Cours/Rév`,
         body: lines.join('\n') || 'Aucun paquet disponible',
-        footer: '[↑/↓] Choisir  [A] Ouvrir  [2×tap] Synchro',
+        footer: '[↑/↓] Choisir  [A] Ouvrir  [+] Synchro',
       };
     }
 
