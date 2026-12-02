@@ -15,6 +15,9 @@ class AnkiControllerService : AccessibilityService() {
     companion object {
         val isConnected = AtomicBoolean(false)
 
+        @Volatile
+        var activeInstance: AnkiControllerService? = null
+
         fun ensureBridgeRunning(context: Context) {
             if (AnkiBridgeService.isRunning.get()) return
             val granted =
@@ -97,6 +100,7 @@ class AnkiControllerService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        activeInstance = this
         isConnected.set(true)
         serviceInfo?.let { info ->
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
@@ -107,11 +111,17 @@ class AnkiControllerService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         isConnected.set(false)
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         isConnected.set(false)
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         super.onDestroy()
     }
 

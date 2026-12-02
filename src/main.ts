@@ -7,6 +7,7 @@ import {
   sendDebugLog,
   startNativeControllerLoop,
   syncDecks,
+  triggerAnkiWebSync,
 } from './anki/bridgeClient';
 import { formatNextInterval } from './anki/sm2';
 import { AnkiStore } from './anki/store';
@@ -462,23 +463,71 @@ function renderKeymap(state: ControllerState): void {
   }
 }
 
+let cloudRefreshTimers: number[] = [];
+
+function clearCloudRefreshTimers(): void {
+  for (const id of cloudRefreshTimers) {
+    window.clearTimeout(id);
+  }
+  cloudRefreshTimers = [];
+}
+
 async function runSync(forceRefresh: boolean): Promise<void> {
   btnSync.disabled = true;
-  syncFeedback.textContent = 'Synchronisation Anki en cours…';
+  clearCloudRefreshTimers();
+  syncFeedback.textContent = forceRefresh
+    ? 'Synchro AnkiWeb (envoi + réception) en cours…'
+    : 'Synchronisation Anki en cours…';
   try {
+    let cloudSyncStarted = false;
     if (forceRefresh) {
       store.clearLoadedCardsForLocalDecks();
+      store.setTransientBanner('Synchro AnkiWeb (envoi/récep)…');
+      const cloud = await triggerAnkiWebSync();
+      cloudSyncStarted = cloud.ok;
     }
+
     const data = await syncDecks();
     const decks = data.decks;
     if (decks.length === 0) {
       syncFeedback.textContent = 'Aucun paquet trouvé.';
+      store.setTransientBanner(null);
       return;
     }
     store.setLocalAnkiCatalog(decks);
-    syncFeedback.textContent = `${getActiveBridgeLabel()} — ${decks.length} paquets synchronisés (visibles dans les lunettes).`;
-    sendDebugLog(`sync ok: ${getActiveBridgeLabel()}, ${decks.length} decks`);
+
+    if (forceRefresh && cloudSyncStarted) {
+      syncFeedback.textContent =
+        'Synchro AnkiWeb (envoi + réception) lancée — actualisation…';
+      sendDebugLog(`sync cloud triggered: ${decks.length} decks`);
+      const refreshQuietly = () => {
+        void syncDecks()
+          .then((next) => {
+            if (next.decks.length > 0) {
+              store.setLocalAnkiCatalog(next.decks);
+            }
+          })
+          .catch(() => {});
+      };
+      cloudRefreshTimers.push(window.setTimeout(refreshQuietly, 3500));
+      cloudRefreshTimers.push(
+        window.setTimeout(() => {
+          store.setTransientBanner(null);
+          refreshQuietly();
+          syncFeedback.textContent = `${getActiveBridgeLabel()} — AnkiWeb synchronisé (${decks.length} paquets).`;
+        }, 8000),
+      );
+    } else {
+      if (forceRefresh) {
+        cloudRefreshTimers.push(
+          window.setTimeout(() => store.setTransientBanner(null), 1500),
+        );
+      }
+      syncFeedback.textContent = `${getActiveBridgeLabel()} — ${decks.length} paquets synchronisés (visibles dans les lunettes).`;
+      sendDebugLog(`sync ok: ${getActiveBridgeLabel()}, ${decks.length} decks`);
+    }
   } catch (err) {
+    store.setTransientBanner(null);
     syncFeedback.textContent = `Pont Anki indisponible (${err instanceof Error ? err.message : String(err)}).`;
     sendDebugLog(`sync err: ${err instanceof Error ? err.message : String(err)}`);
   } finally {

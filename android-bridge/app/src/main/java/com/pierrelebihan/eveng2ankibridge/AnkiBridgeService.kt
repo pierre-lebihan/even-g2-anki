@@ -295,6 +295,15 @@ class AnkiBridgeService : Service() {
                         sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", JSONObject().put("ok", true).toString())
                     }
 
+                    method == "POST" && path == "/api/local-anki/sync" -> {
+                        val ok = triggerAnkiDroidSync()
+                        if (ok) {
+                            sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", JSONObject().put("ok", true).toString())
+                        } else {
+                            sendJsonError(output, 500, "Impossible de lancer la synchro AnkiDroid")
+                        }
+                    }
+
                     (method == "GET" || method == "HEAD") && path == "/api/local-anki/input" -> {
                         val params = parseQueryParams(query)
                         val since = params["since"]?.toLongOrNull() ?: -1L
@@ -680,6 +689,19 @@ class AnkiBridgeService : Service() {
             }
         }
         return "" to ""
+    }
+
+    private fun triggerAnkiDroidSync(): Boolean {
+        return try {
+            val intent = Intent("com.ichi2.anki.DO_SYNC")
+                .setPackage("com.ichi2.anki")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val launchCtx: Context = AnkiControllerService.activeInstance ?: this
+            launchCtx.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun submitAnswer(noteId: Long, cardOrd: Int, ease: Int, timeTakenMs: Long): Boolean {

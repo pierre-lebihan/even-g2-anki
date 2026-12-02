@@ -110,7 +110,7 @@ export interface BridgeMutationResult {
 }
 
 async function postBridgeMutation(
-  endpoint: '/api/local-anki/answer' | '/api/local-anki/suspend',
+  endpoint: '/api/local-anki/answer' | '/api/local-anki/suspend' | '/api/local-anki/sync',
   body: Record<string, unknown>,
 ): Promise<BridgeMutationResult> {
   if (!isAndroidBridge() && activeBridgeBase !== null) {
@@ -177,6 +177,10 @@ export async function pushSuspend(
     cardOrd,
     ...(deckId ? { deckId } : {}),
   });
+}
+
+export async function triggerAnkiWebSync(): Promise<BridgeMutationResult> {
+  return postBridgeMutation('/api/local-anki/sync', {});
 }
 
 export function sendDebugLog(message: string): void {

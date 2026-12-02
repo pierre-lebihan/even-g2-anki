@@ -110,6 +110,7 @@ export class AnkiStore {
   private browseCursor = 0;
   private browseCursorHistory: number[] = [];
   private activeDeckId: string | null = null;
+  private transientBanner: string | null = null;
   private reviewedToday = 0;
   private lastReviewDate = todayKey();
   private undoStack: ReviewSnapshot[] = [];
@@ -173,6 +174,12 @@ export class AnkiStore {
     } catch {
       // Ignore quota errors
     }
+  }
+
+  setTransientBanner(text: string | null): void {
+    if (this.transientBanner === text) return;
+    this.transientBanner = text;
+    this.emit();
   }
 
   getScreen(): Screen {
@@ -756,9 +763,10 @@ export class AnkiStore {
 
       const selectedNode = nodes[cursor];
       const inSubfolder = this.browsePath.length > 0;
-      const header = inSubfolder
+      const defaultHeader = inSubfolder
         ? `${truncateText(this.browsePath.join(' / '), 24)}  •  Nouv/Cours/Rév`
         : `ANKI  •  ${this.reviewedToday} faites  •  Nouv/Cours/Rév`;
+      const header = this.transientBanner ?? defaultHeader;
 
       let footer = '[A] Réviser  [↑/↓] Choisir  [+] Synchro';
       if (selectedNode?.hasChildren) {
