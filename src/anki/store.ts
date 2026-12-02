@@ -484,9 +484,7 @@ export class AnkiStore {
       deck.remoteLearnCount !== undefined &&
       deck.remoteReviewCount !== undefined
     ) {
-      return compact
-        ? `${deck.remoteNewCount}+${deck.remoteLearnCount}+${deck.remoteReviewCount}`
-        : `${deck.remoteNewCount} + ${deck.remoteLearnCount} + ${deck.remoteReviewCount}`;
+      return `${deck.remoteNewCount}/${deck.remoteLearnCount}/${deck.remoteReviewCount}`;
     }
     if (deck.source === 'local-anki' && deck.remoteDueCount !== undefined) {
       return compact ? `reste ${deck.remoteDueCount}` : `(${deck.remoteDueCount})`;
@@ -520,7 +518,7 @@ export class AnkiStore {
 
       return {
         screen: 'decks',
-        header: `ANKI  •  ${this.reviewedToday} faites  •  Nouv+Cours+Rév`,
+        header: `ANKI  •  ${this.reviewedToday} faites  •  Nouv/Cours/Rév`,
         body: lines.join('\n') || 'Aucun paquet disponible',
         footer: '[↑/↓] Choisir  [A] Ouvrir  [2×tap] Synchro',
       };
