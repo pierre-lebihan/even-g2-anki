@@ -1,0 +1,23 @@
+{
+  "package_id": "com.pierrelebihan.eveng2anki",
+  "edition": "202601",
+  "name": "Even G2 Anki",
+  "version": "0.1.0",
+  "min_app_version": "2.2.10",
+  "min_sdk_version": "0.0.16",
+  "entrypoint": "index.html",
+  "permissions": [
+    {
+      "name": "network",
+      "desc": "Sync Anki flashcards with AnkiConnect or a local Android phone bridge",
+      "whitelist": [
+        "http://127.0.0.1:8765",
+        "http://localhost:8765"
+      ]
+    }
+  ],
+  "supported_languages": [
+    "fr",
+    "en"
+  ]
+}

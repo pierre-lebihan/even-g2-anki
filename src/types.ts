@@ -1,0 +1,65 @@
+export type Rating = 'again' | 'hard' | 'good' | 'easy';
+
+export type Screen = 'decks' | 'question' | 'answer' | 'done';
+
+export type ControllerAction =
+  | 'primary'
+  | 'again'
+  | 'hard'
+  | 'good'
+  | 'easy'
+  | 'up'
+  | 'down'
+  | 'undo'
+  | 'decks'
+  | 'suspend'
+  | 'replayAudio';
+
+export type KeyBindings = Record<ControllerAction, string[]>;
+
+export interface Card {
+  id: string;
+  deckId: string;
+  front: string;
+  back: string;
+  frontAudio?: string[];
+  backAudio?: string[];
+  isItalic?: boolean;
+  suspended?: boolean;
+  tags?: string[];
+  /** SM-2 scheduling state */
+  reps: number;
+  intervalDays: number;
+  ease: number;
+  lapses: number;
+  dueAt: number;
+  /** Optional AnkiConnect card ID for remote sync */
+  ankiCardId?: number;
+}
+
+export interface Deck {
+  id: string;
+  name: string;
+  source: 'demo' | 'import' | 'ankiconnect' | 'local-anki';
+  remoteDeckId?: string;
+  remoteDueCount?: number;
+  remoteTotalCount?: number;
+}
+
+export interface ReviewSnapshot {
+  kind: 'rate' | 'suspend';
+  card: Card;
+  previousIndex: number;
+  previousScreen: Screen;
+  reviewedTodayDelta: number;
+}
+
+export interface G2ViewPayload {
+  screen: Screen;
+  header: string;
+  body: string;
+  footer: string;
+  useBitmap?: boolean;
+  bitmapText?: string;
+  bitmapItalic?: boolean;
+}

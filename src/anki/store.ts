@@ -1,0 +1,471 @@
+import { needsBitmapRender } from '../g2/glyphRenderer';
+import type { Card, Deck, G2ViewPayload, Rating, ReviewSnapshot, Screen } from '../types';
+import { DEMO_CARDS, DEMO_DECKS } from './demoDecks';
+import { formatNextInterval, reviewCard } from './sm2';
+
+const STORAGE_KEY = 'even-g2-anki:store:v1';
+
+interface PersistedState {
+  decks: Deck[];
+  cards: Card[];
+  selectedDeckIndex: number;
+  reviewedToday: number;
+  lastReviewDate: string;
+}
+
+function todayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function cloneDemoState(): PersistedState {
+  return {
+    decks: DEMO_DECKS.map((d) => ({ ...d })),
+    cards: DEMO_CARDS.map((c) => ({ ...c })),
+    selectedDeckIndex: 0,
+    reviewedToday: 0,
+    lastReviewDate: todayKey(),
+  };
+}
+
+function truncateText(text: string, maxChars: number): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+export class AnkiStore {
+  private decks: Deck[] = [];
+  private cards: Card[] = [];
+  private selectedDeckIndex = 0;
+  private screen: Screen = 'decks';
+  private activeQueueIds: string[] = [];
+  private activeCardIndex = 0;
+  private reviewedToday = 0;
+  private lastReviewDate = todayKey();
+  private undoStack: ReviewSnapshot[] = [];
+  private listeners = new Set<() => void>();
+
+  constructor() {
+    this.load();
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    this.save();
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  private load(): void {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) {
+        Object.assign(this, cloneDemoState());
+        return;
+      }
+      const parsed = JSON.parse(raw) as Partial<PersistedState>;
+      if (!Array.isArray(parsed.decks) || !Array.isArray(parsed.cards) || parsed.decks.length === 0) {
+        Object.assign(this, cloneDemoState());
+        return;
+      }
+      this.decks = parsed.decks;
+      this.cards = parsed.cards;
+      this.selectedDeckIndex = Math.min(
+        Math.max(0, parsed.selectedDeckIndex ?? 0),
+        this.decks.length - 1,
+      );
+      const today = todayKey();
+      this.lastReviewDate = parsed.lastReviewDate ?? today;
+      this.reviewedToday = this.lastReviewDate === today ? (parsed.reviewedToday ?? 0) : 0;
+      this.lastReviewDate = today;
+    } catch {
+      Object.assign(this, cloneDemoState());
+    }
+  }
+
+  private save(): void {
+    try {
+      const data: PersistedState = {
+        decks: this.decks,
+        cards: this.cards,
+        selectedDeckIndex: this.selectedDeckIndex,
+        reviewedToday: this.reviewedToday,
+        lastReviewDate: this.lastReviewDate,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
+  getScreen(): Screen {
+    return this.screen;
+  }
+
+  getDecks(): Deck[] {
+    return this.decks;
+  }
+
+  getSelectedDeckIndex(): number {
+    return this.selectedDeckIndex;
+  }
+
+  getSelectedDeck(): Deck | undefined {
+    return this.decks[this.selectedDeckIndex];
+  }
+
+  getDueCardsForDeck(deckId: string, now: number = Date.now()): Card[] {
+    return this.cards.filter((c) => c.deckId === deckId && !c.suspended && c.dueAt <= now);
+  }
+
+  getTotalCardsForDeck(deckId: string): number {
+    return this.cards.filter((c) => c.deckId === deckId && !c.suspended).length;
+  }
+
+  hasLoadedCardsForDeck(deckId: string): boolean {
+    return this.cards.some((c) => c.deckId === deckId);
+  }
+
+  getDeckCounts(deck: Deck, now: number = Date.now()): { due: number; total: number } {
+    const totalLoaded = this.getTotalCardsForDeck(deck.id);
+    if (totalLoaded > 0) {
+      return {
+        due: this.getDueCardsForDeck(deck.id, now).length,
+        total: totalLoaded,
+      };
+    }
+    return {
+      due: deck.remoteDueCount ?? 0,
+      total: deck.remoteTotalCount ?? 0,
+    };
+  }
+
+  getCurrentCard(): Card | undefined {
+    const id = this.activeQueueIds[this.activeCardIndex];
+    if (!id) return undefined;
+    return this.cards.find((c) => c.id === id);
+  }
+
+  getSessionProgress(): { current: number; total: number; remaining: number; reviewedToday: number } {
+    const total = this.activeQueueIds.length;
+    const remaining = Math.max(0, total - this.activeCardIndex);
+    const current = total > 0 ? Math.min(this.activeCardIndex + 1, total) : 0;
+    return {
+      current,
+      total,
+      remaining,
+      reviewedToday: this.reviewedToday,
+    };
+  }
+
+  canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
+
+  moveDeckCursor(delta: number): void {
+    if (this.decks.length === 0) return;
+    const next = (this.selectedDeckIndex + delta + this.decks.length) % this.decks.length;
+    this.selectedDeckIndex = next;
+    this.emit();
+  }
+
+  selectDeck(index: number): void {
+    if (index < 0 || index >= this.decks.length) return;
+    this.selectedDeckIndex = index;
+    this.startSelectedDeck();
+  }
+
+  startSelectedDeck(): void {
+    const deck = this.getSelectedDeck();
+    if (!deck) return;
+    const due = this.getDueCardsForDeck(deck.id);
+    this.activeQueueIds = due.map((c) => c.id);
+    this.activeCardIndex = 0;
+    this.screen = this.activeQueueIds.length > 0 ? 'question' : 'done';
+    this.emit();
+  }
+
+  flipCard(): void {
+    if (this.screen === 'question') {
+      this.screen = 'answer';
+      this.emit();
+    }
+  }
+
+  /**
+   * Rate the active card using SM-2. If rated 'again', it stays in the current session queue
+   * at the end (Anki-style relearning) so the user sees it again before finishing.
+   */
+  rateCard(rating: Rating): { updatedCard: Card } | null {
+    if (this.screen !== 'answer') return null;
+    const current = this.getCurrentCard();
+    if (!current) return null;
+
+    const now = Date.now();
+    this.undoStack.push({
+      kind: 'rate',
+      card: { ...current },
+      previousIndex: this.activeCardIndex,
+      previousScreen: this.screen,
+      reviewedTodayDelta: 1,
+    });
+
+    const updated = reviewCard(current, rating, now);
+    this.cards = this.cards.map((c) => (c.id === updated.id ? updated : c));
+
+    const today = todayKey();
+    if (this.lastReviewDate !== today) {
+      this.reviewedToday = 0;
+      this.lastReviewDate = today;
+    }
+    this.reviewedToday += 1;
+
+    if (rating === 'again') {
+      // Re-append to the end of the session queue if there are other cards or repeat
+      this.activeQueueIds.push(updated.id);
+    }
+
+    this.activeCardIndex += 1;
+    if (this.activeCardIndex >= this.activeQueueIds.length) {
+      this.screen = 'done';
+    } else {
+      this.screen = 'question';
+    }
+
+    this.emit();
+    return { updatedCard: updated };
+  }
+
+  suspendCurrentCard(): Card | null {
+    if (this.screen !== 'question' && this.screen !== 'answer') return null;
+    const current = this.getCurrentCard();
+    if (!current) return null;
+
+    this.undoStack.push({
+      kind: 'suspend',
+      card: { ...current },
+      previousIndex: this.activeCardIndex,
+      previousScreen: this.screen,
+      reviewedTodayDelta: 0,
+    });
+
+    const updated: Card = { ...current, suspended: true };
+    this.cards = this.cards.map((c) => (c.id === updated.id ? updated : c));
+
+    this.activeCardIndex += 1;
+    if (this.activeCardIndex >= this.activeQueueIds.length) {
+      this.screen = 'done';
+    } else {
+      this.screen = 'question';
+    }
+
+    this.emit();
+    return updated;
+  }
+
+  undoLastReview(): boolean {
+    const snapshot = this.undoStack.pop();
+    if (!snapshot) return false;
+
+    this.cards = this.cards.map((c) => (c.id === snapshot.card.id ? snapshot.card : c));
+    this.reviewedToday = Math.max(0, this.reviewedToday - snapshot.reviewedTodayDelta);
+
+    // If 'again' appended an extra copy at the end, trim it
+    if (
+      snapshot.kind === 'rate' &&
+      this.activeQueueIds.length > snapshot.previousIndex + 1 &&
+      this.activeQueueIds[this.activeQueueIds.length - 1] === snapshot.card.id
+    ) {
+      this.activeQueueIds.pop();
+    }
+
+    this.activeCardIndex = snapshot.previousIndex;
+    this.screen = 'question';
+    this.emit();
+    return true;
+  }
+
+  goToDecks(): void {
+    this.screen = 'decks';
+    this.emit();
+  }
+
+  resetDeckProgress(deckId?: string): void {
+    const targetId = deckId ?? this.getSelectedDeck()?.id;
+    if (!targetId) return;
+    this.cards = this.cards.map((c) =>
+      c.deckId === targetId
+        ? { ...c, reps: 0, intervalDays: 0, ease: 2.5, lapses: 0, dueAt: 0 }
+        : c,
+    );
+    this.undoStack = [];
+    if (this.screen === 'done' || this.screen === 'question' || this.screen === 'answer') {
+      this.startSelectedDeck();
+    } else {
+      this.emit();
+    }
+  }
+
+  setLocalAnkiCatalog(
+    summaries: Array<{ id: string; name: string; dueCards: number; totalCards: number }>,
+  ): void {
+    if (summaries.length === 0) return;
+
+    const prevSelected = this.getSelectedDeck();
+    const demoDeckIds = new Set(this.decks.filter((d) => d.source === 'demo').map((d) => d.id));
+    if (demoDeckIds.size > 0) {
+      this.decks = this.decks.filter((d) => d.source !== 'demo');
+      this.cards = this.cards.filter((c) => !demoDeckIds.has(c.deckId));
+    }
+
+    const existingById = new Map(this.decks.map((d) => [d.id, d]));
+    const localDecks: Deck[] = summaries.map((s) => {
+      const id = `local-${s.id}`;
+      const prev = existingById.get(id);
+      return {
+        ...(prev ?? {}),
+        id,
+        name: s.name,
+        source: 'local-anki',
+        remoteDeckId: s.id,
+        remoteDueCount: s.dueCards,
+        remoteTotalCount: s.totalCards,
+      };
+    });
+
+    const nonLocalDecks = this.decks.filter((d) => d.source !== 'local-anki');
+    this.decks = [...localDecks, ...nonLocalDecks];
+
+    if (!prevSelected || prevSelected.source === 'demo') {
+      this.selectedDeckIndex = 0;
+    } else {
+      const idx = this.decks.findIndex((d) => d.id === prevSelected.id);
+      this.selectedDeckIndex = idx >= 0 ? idx : 0;
+    }
+
+    this.emit();
+  }
+
+  importDeck(deck: Deck, newCards: Card[]): void {
+    // Replace existing deck with same id if re-syncing from AnkiConnect or local Anki
+    const existingIdx = this.decks.findIndex((d) => d.id === deck.id);
+    if (existingIdx >= 0) {
+      const prev = this.decks[existingIdx];
+      this.decks[existingIdx] = {
+        ...prev,
+        ...deck,
+        remoteDeckId: deck.remoteDeckId ?? prev.remoteDeckId,
+        remoteDueCount: deck.remoteDueCount ?? prev.remoteDueCount,
+        remoteTotalCount: deck.remoteTotalCount ?? prev.remoteTotalCount,
+      };
+      this.cards = [...this.cards.filter((c) => c.deckId !== deck.id), ...newCards];
+      this.selectedDeckIndex = existingIdx;
+    } else {
+      this.decks = [...this.decks, deck];
+      this.cards = [...this.cards, ...newCards];
+      this.selectedDeckIndex = this.decks.length - 1;
+    }
+    this.undoStack = [];
+    this.startSelectedDeck();
+  }
+
+  resetAllDemo(): void {
+    Object.assign(this, cloneDemoState());
+    this.screen = 'decks';
+    this.activeQueueIds = [];
+    this.activeCardIndex = 0;
+    this.undoStack = [];
+    this.emit();
+  }
+
+  /**
+   * Build the structured 3-container payload for the 576x288 Even G2 HUD.
+   */
+  getG2ViewPayload(): G2ViewPayload {
+    const deck = this.getSelectedDeck();
+    const now = Date.now();
+
+    if (this.screen === 'decks') {
+      const visibleWindow = 5;
+      const start = Math.max(
+        0,
+        Math.min(
+          this.selectedDeckIndex - Math.floor(visibleWindow / 2),
+          Math.max(0, this.decks.length - visibleWindow),
+        ),
+      );
+      const slice = this.decks.slice(start, start + visibleWindow);
+      const lines = slice.map((d, idx) => {
+        const realIdx = start + idx;
+        const prefix = realIdx === this.selectedDeckIndex ? '>' : ' ';
+        const counts = this.getDeckCounts(d, now);
+        return `${prefix} ${truncateText(d.name, 26)}  (${counts.due}/${counts.total})`;
+      });
+
+      return {
+        screen: 'decks',
+        header: `EVEN G2 ANKI  •  ${this.reviewedToday} révisées aujourd'hui`,
+        body: lines.join('\n') || 'Aucun paquet disponible',
+        footer: '[↑/↓] Choisir   [A / Espace] Ouvrir le paquet',
+      };
+    }
+
+    const card = this.getCurrentCard();
+    const { current, total } = this.getSessionProgress();
+    const deckTitle = truncateText(deck?.name ?? 'Anki', 24);
+
+    if (this.screen === 'done' || !card) {
+      return {
+        screen: 'done',
+        header: `${deckTitle}  •  Terminé`,
+        body: `Session terminée !\n\nCartes révisées aujourd'hui : ${this.reviewedToday}\nAppuyez sur [A] pour revenir aux paquets.`,
+        footer: '[A / −] Paquets   [L] Carte préc.',
+      };
+    }
+
+    if (this.screen === 'question') {
+      const audioIcon = card.frontAudio?.length ? ' 🔊' : '';
+      const useBitmap = needsBitmapRender(card.front, card.isItalic);
+      return {
+        screen: 'question',
+        header: `${deckTitle}  •  ${current}/${total}  •  Recto${audioIcon}`,
+        body: truncateText(card.front, 280),
+        footer: '[A] Réponse  [L] Préc.  [−] Paquets',
+        useBitmap,
+        bitmapText: useBitmap ? truncateText(card.front, 120) : undefined,
+        bitmapItalic: Boolean(card.isItalic),
+      };
+    }
+
+    // Answer screen
+    const qPreview = truncateText(card.front.replace(/\n+/g, ' / '), 70);
+    const aBody = truncateText(card.back, 190);
+    const tAgain = formatNextInterval(card, 'again', now);
+    const tHard = formatNextInterval(card, 'hard', now);
+    const tGood = formatNextInterval(card, 'good', now);
+    const tEasy = formatNextInterval(card, 'easy', now);
+    const audioIcon = card.backAudio?.length || card.frontAudio?.length ? ' 🔊' : '';
+    const useBitmap = needsBitmapRender(card.back, card.isItalic);
+    const combinedBitmap =
+      card.front.length <= 24 && card.back.length <= 40
+        ? `${card.front}\n${card.back}`
+        : truncateText(card.back, 120);
+
+    return {
+      screen: 'answer',
+      header: `${deckTitle}  •  ${current}/${total}  •  Verso${audioIcon}`,
+      body: `${qPreview}\n────────────────────\n${aBody}`,
+      footer: `[B] ${tAgain}  [X] ${tHard}  [A] ${tGood}  [R] ${tEasy}`,
+      useBitmap,
+      bitmapText: useBitmap ? combinedBitmap : undefined,
+      bitmapItalic: Boolean(card.isItalic),
+    };
+  }
+}
