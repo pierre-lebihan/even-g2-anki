@@ -35,6 +35,9 @@ export interface Card {
   dueAt: number;
   /** Optional AnkiConnect card ID for remote sync */
   ankiCardId?: number;
+  /** Optional Anki note ID and card ordinal for AnkiDroid sync */
+  noteId?: number;
+  cardOrd?: number;
 }
 
 export interface Deck {

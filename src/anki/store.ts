@@ -3,7 +3,7 @@ import type { Card, Deck, G2ViewPayload, Rating, ReviewSnapshot, Screen } from '
 import { DEMO_CARDS, DEMO_DECKS } from './demoDecks';
 import { formatNextInterval, reviewCard } from './sm2';
 
-const STORAGE_KEY = 'even-g2-anki:store:v1';
+const STORAGE_KEY = 'even-g2-anki:store:v2';
 
 interface PersistedState {
   decks: Deck[];
@@ -385,6 +385,17 @@ export class AnkiStore {
     this.emit();
   }
 
+  clearLoadedCardsForLocalDecks(): void {
+    this.cards = this.cards.filter((c) => !c.deckId.startsWith('local-'));
+    this.activeQueueIds = [];
+    this.activeCardIndex = 0;
+    this.undoStack = [];
+    if (this.screen !== 'decks') {
+      this.screen = 'decks';
+    }
+    this.emit();
+  }
+
   /**
    * Build the structured 3-container payload for the 576x288 Even G2 HUD.
    */
@@ -462,7 +473,7 @@ export class AnkiStore {
       screen: 'answer',
       header: `${deckTitle}  •  ${current}/${total}  •  Verso${audioIcon}`,
       body: `${qPreview}\n────────────────────\n${aBody}`,
-      footer: `[B] ${tAgain}  [X] ${tHard}  [A] ${tGood}  [R] ${tEasy}`,
+      footer: `[B] ${tAgain}  [Y] ${tHard}  [A] ${tGood}  [X] ${tEasy}`,
       useBitmap,
       bitmapText: useBitmap ? combinedBitmap : undefined,
       bitmapItalic: Boolean(card.isItalic),

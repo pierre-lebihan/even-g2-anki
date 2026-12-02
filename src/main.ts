@@ -1,11 +1,12 @@
 import './style.css';
 import {
-  DEFAULT_ANKICONNECT_URL,
-  answerCard,
-  fetchDecks,
-  fetchDueCards,
-  parseAnkiTextExport,
-} from './anki/ankiConnect';
+  fetchDeckCards,
+  getActiveBridgeLabel,
+  pushAnswer,
+  pushSuspend,
+  sendDebugLog,
+  syncDecks,
+} from './anki/bridgeClient';
 import { formatNextInterval } from './anki/sm2';
 import { AnkiStore } from './anki/store';
 import { CardAudioPlayer } from './audio/player';
@@ -18,14 +19,7 @@ import {
   type ControllerState,
   type InputEvent,
 } from './input/controller';
-import type { Card, ControllerAction, Deck, Rating } from './types';
-
-interface LocalAnkiDeckSummary {
-  id: string;
-  name: string;
-  totalCards: number;
-  dueCards: number;
-}
+import type { ControllerAction, Rating } from './types';
 
 const store = new AnkiStore();
 const controller = new InputController();
@@ -36,43 +30,76 @@ const g2StatusPill = document.getElementById('g2-status-pill') as HTMLSpanElemen
 const padStatusPill = document.getElementById('pad-status-pill') as HTMLSpanElement;
 const sessionPill = document.getElementById('session-pill') as HTMLSpanElement;
 const lastInputBadge = document.getElementById('last-input-badge') as HTMLSpanElement;
+const activateBanner = document.getElementById('btn-activate-input') as HTMLButtonElement;
 const hudHeader = document.getElementById('hud-header') as HTMLDivElement;
 const hudBody = document.getElementById('hud-body') as HTMLDivElement;
 const hudFooter = document.getElementById('hud-footer') as HTMLDivElement;
 const quickRatingBar = document.getElementById('quick-rating-bar') as HTMLDivElement;
-const deckListEl = document.getElementById('deck-list') as HTMLUListElement;
 const keymapListEl = document.getElementById('keymap-list') as HTMLDivElement;
 const btnUndo = document.getElementById('btn-undo') as HTMLButtonElement;
 const btnSuspend = document.getElementById('btn-suspend') as HTMLButtonElement;
 const btnDecksQuick = document.getElementById('btn-decks-quick') as HTMLButtonElement;
+const btnReplayAudio = document.getElementById('btn-replay-audio') as HTMLButtonElement;
 const btnAudioToggle = document.getElementById('btn-audio-toggle') as HTMLButtonElement;
-const btnBackDecks = document.getElementById('btn-back-decks') as HTMLButtonElement;
-const btnResetDeck = document.getElementById('btn-reset-deck') as HTMLButtonElement;
+const btnTestBeep = document.getElementById('btn-test-beep') as HTMLButtonElement;
+const btnSync = document.getElementById('btn-sync') as HTMLButtonElement;
 const btnResetKeys = document.getElementById('btn-reset-keys') as HTMLButtonElement;
-const fileInput = document.getElementById('anki-file-input') as HTMLInputElement;
-const ankiConnectUrlInput = document.getElementById('ankiconnect-url') as HTMLInputElement;
-const btnAnkiConnectSync = document.getElementById('btn-ankiconnect-sync') as HTMLButtonElement;
-const ankiConnectDecksRow = document.getElementById('ankiconnect-decks') as HTMLDivElement;
-const btnLocalAnkiLoad = document.getElementById('btn-local-anki-load') as HTMLButtonElement;
-const localAnkiDecksRow = document.getElementById('local-anki-decks') as HTMLDivElement;
 const syncFeedback = document.getElementById('sync-feedback') as HTMLParagraphElement;
+const controllerModeBadge = document.getElementById('controller-mode-badge') as HTMLSpanElement;
 
-function getAnkiConnectUrl(): string {
-  return ankiConnectUrlInput.value.trim() || DEFAULT_ANKICONNECT_URL;
+let inputActivated = false;
+
+function markInputActivated(): void {
+  audioPlayer.unlock();
+  controller.focusDocument();
+  if (!inputActivated) {
+    inputActivated = true;
+    activateBanner.classList.add('hidden');
+  }
+}
+
+async function openSelectedDeck(): Promise<void> {
+  const deck = store.getSelectedDeck();
+  if (!deck) return;
+  if (
+    deck.source === 'local-anki' &&
+    deck.remoteDeckId &&
+    !store.hasLoadedCardsForDeck(deck.id)
+  ) {
+    syncFeedback.textContent = `Chargement de « ${deck.name} »…`;
+    try {
+      const payload = await fetchDeckCards(deck.remoteDeckId, 40);
+      if (payload.cards.length === 0) {
+        syncFeedback.textContent = `Le paquet « ${deck.name} » n'a aucune carte due.`;
+        return;
+      }
+      store.importDeck(payload.deck, payload.cards);
+      syncFeedback.textContent = `« ${deck.name} » prêt (${payload.cards.length} cartes) via ${getActiveBridgeLabel()}.`;
+      sendDebugLog(`deck opened: ${deck.name} (${payload.cards.length} cards)`);
+    } catch (err) {
+      syncFeedback.textContent = `Erreur chargement : ${err instanceof Error ? err.message : String(err)}`;
+    }
+    return;
+  }
+  store.startSelectedDeck();
 }
 
 function handleRating(rating: Rating): void {
   const result = store.rateCard(rating);
-  if (result?.updatedCard.ankiCardId) {
-    // Best-effort background sync back to AnkiConnect if card came from there
-    void answerCard(result.updatedCard.ankiCardId, rating, getAnkiConnectUrl()).catch(() => {
-      // Local review already recorded; ignore offline sync error
-    });
+  if (result?.updatedCard) {
+    void pushAnswer(result.updatedCard.noteId, result.updatedCard.cardOrd, rating);
+  }
+}
+
+function handleSuspend(): void {
+  const suspended = store.suspendCurrentCard();
+  if (suspended) {
+    void pushSuspend(suspended.noteId, suspended.cardOrd);
   }
 }
 
 function replayCurrentCardAudio(): void {
-  audioPlayer.unlock();
+  markInputActivated();
   const screen = store.getScreen();
   const card = store.getCurrentCard();
   if (!card) return;
@@ -99,16 +126,19 @@ function syncAutoAudio(): void {
   lastAutoAudioKey = key;
 
   if (screen === 'question' && card.frontAudio?.length) {
+    sendDebugLog(`auto-audio front: ${card.frontAudio[0]}`);
     audioPlayer.playQueue(card.frontAudio);
   } else if (screen === 'answer' && card.backAudio?.length) {
+    sendDebugLog(`auto-audio back: ${card.backAudio[0]}`);
     audioPlayer.playQueue(card.backAudio);
   }
 }
 
 function handleAction(event: InputEvent): void {
-  audioPlayer.unlock();
+  markInputActivated();
   const detailText = event.detail ? ` (${event.detail})` : '';
   lastInputBadge.textContent = `${event.source}${detailText}`;
+  sendDebugLog(`action=${event.action} source=${event.source}${detailText} screen=${store.getScreen()}`);
 
   const screen = store.getScreen();
   const action = event.action;
@@ -136,7 +166,7 @@ function handleAction(event: InputEvent): void {
     } else if (action === 'undo') {
       store.undoLastReview();
     } else if (action === 'suspend') {
-      store.suspendCurrentCard();
+      handleSuspend();
     }
     return;
   }
@@ -147,7 +177,7 @@ function handleAction(event: InputEvent): void {
     else if (action === 'good' || action === 'primary') handleRating('good');
     else if (action === 'easy') handleRating('easy');
     else if (action === 'undo') store.undoLastReview();
-    else if (action === 'suspend') store.suspendCurrentCard();
+    else if (action === 'suspend') handleSuspend();
     return;
   }
 
@@ -168,7 +198,7 @@ function renderQuickActions(): void {
     const openBtn = document.createElement('button');
     openBtn.type = 'button';
     openBtn.className = 'btn btn-primary';
-    openBtn.textContent = 'Ouvrir le paquet sélectionné (A / Espace)';
+    openBtn.textContent = 'Ouvrir le paquet sélectionné (A)';
     openBtn.addEventListener('click', () => controller.triggerVirtual('primary', 'Ouvrir'));
     quickRatingBar.appendChild(openBtn);
     return;
@@ -178,7 +208,7 @@ function renderQuickActions(): void {
     const showBtn = document.createElement('button');
     showBtn.type = 'button';
     showBtn.className = 'btn btn-primary';
-    showBtn.textContent = 'Afficher la réponse (A / Espace)';
+    showBtn.textContent = 'Afficher la réponse (A)';
     showBtn.addEventListener('click', () => controller.triggerVirtual('primary', 'Voir réponse'));
     quickRatingBar.appendChild(showBtn);
     return;
@@ -189,10 +219,10 @@ function renderQuickActions(): void {
     if (!card) return;
     const now = Date.now();
     const ratings: Array<{ rating: Rating; label: string; key: string; cls: string }> = [
-      { rating: 'again', label: 'Revoir', key: 'B / 1', cls: 'btn-danger' },
-      { rating: 'hard', label: 'Difficile', key: 'X / 2', cls: 'btn-warn' },
-      { rating: 'good', label: 'Bien', key: 'A / Y / 3', cls: 'btn-primary' },
-      { rating: 'easy', label: 'Facile', key: 'R / 4', cls: 'btn-secondary' },
+      { rating: 'again', label: 'Revoir', key: 'B', cls: 'btn-danger' },
+      { rating: 'hard', label: 'Difficile', key: 'Y', cls: 'btn-warn' },
+      { rating: 'good', label: 'Bien', key: 'A', cls: 'btn-primary' },
+      { rating: 'easy', label: 'Facile', key: 'X', cls: 'btn-secondary' },
     ];
     for (const item of ratings) {
       const btn = document.createElement('button');
@@ -209,39 +239,9 @@ function renderQuickActions(): void {
   const decksBtn = document.createElement('button');
   decksBtn.type = 'button';
   decksBtn.className = 'btn btn-primary';
-  decksBtn.textContent = 'Retour aux paquets (A / Espace)';
+  decksBtn.textContent = 'Retour aux paquets (A)';
   decksBtn.addEventListener('click', () => controller.triggerVirtual('primary', 'Paquets'));
   quickRatingBar.appendChild(decksBtn);
-}
-
-function renderDecks(): void {
-  const decks = store.getDecks();
-  const selectedIdx = store.getSelectedDeckIndex();
-  const now = Date.now();
-  deckListEl.innerHTML = '';
-
-  decks.forEach((deck, index) => {
-    const li = document.createElement('li');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `deck-item${index === selectedIdx ? ' selected' : ''}`;
-
-    const titleSpan = document.createElement('span');
-    titleSpan.textContent = deck.name;
-
-    const counts = store.getDeckCounts(deck, now);
-    const metaSpan = document.createElement('span');
-    metaSpan.className = 'deck-meta';
-    metaSpan.textContent = `${counts.due} à revoir / ${counts.total}`;
-
-    btn.append(titleSpan, metaSpan);
-    btn.addEventListener('click', () => {
-      store.moveDeckCursor(index - store.getSelectedDeckIndex());
-      void openSelectedDeck();
-    });
-    li.appendChild(btn);
-    deckListEl.appendChild(li);
-  });
 }
 
 let previewRenderSeq = 0;
@@ -273,12 +273,16 @@ function renderUI(): void {
 
   const progress = store.getSessionProgress();
   sessionPill.textContent = `${progress.reviewedToday} révisée${progress.reviewedToday > 1 ? 's' : ''}`;
-  btnUndo.disabled = !store.canUndo();
+
   const screen = store.getScreen();
+  const currentCard = store.getCurrentCard();
+  btnUndo.disabled = !store.canUndo();
   btnSuspend.disabled = screen !== 'question' && screen !== 'answer';
+  btnReplayAudio.disabled =
+    (screen !== 'question' && screen !== 'answer') ||
+    !(currentCard?.frontAudio?.length || currentCard?.backAudio?.length);
 
   renderQuickActions();
-  renderDecks();
   syncAutoAudio();
   void g2.render(payload);
 }
@@ -316,11 +320,37 @@ function renderKeymap(state: ControllerState): void {
   }
 
   if (state.gamepadName) {
-    padStatusPill.textContent = `8BitDo Gamepad : ${state.gamepadName.slice(0, 24)}`;
+    padStatusPill.textContent = `8BitDo : ${state.gamepadName.slice(0, 20)}`;
     padStatusPill.className = 'pill pill-ok';
+    controllerModeBadge.textContent = 'Gamepad actif';
   } else {
-    padStatusPill.textContent = '8BitDo : Mode K (clavier) ou Gamepad';
+    padStatusPill.textContent = '8BitDo : Mode K (clavier) / Gamepad';
     padStatusPill.className = 'pill pill-neutral';
+    controllerModeBadge.textContent = 'Mode K / D';
+  }
+}
+
+async function runSync(forceRefresh: boolean): Promise<void> {
+  btnSync.disabled = true;
+  syncFeedback.textContent = 'Synchronisation Anki en cours…';
+  try {
+    if (forceRefresh) {
+      store.clearLoadedCardsForLocalDecks();
+    }
+    const data = await syncDecks();
+    const decks = data.decks.slice(0, 20);
+    if (decks.length === 0) {
+      syncFeedback.textContent = 'Aucun paquet trouvé.';
+      return;
+    }
+    store.setLocalAnkiCatalog(decks);
+    syncFeedback.textContent = `${getActiveBridgeLabel()} — ${decks.length} paquets synchronisés (visibles dans les lunettes).`;
+    sendDebugLog(`sync ok: ${getActiveBridgeLabel()}, ${decks.length} decks`);
+  } catch (err) {
+    syncFeedback.textContent = `Pont Anki indisponible (${err instanceof Error ? err.message : String(err)}).`;
+    sendDebugLog(`sync err: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    btnSync.disabled = false;
   }
 }
 
@@ -328,11 +358,16 @@ function renderKeymap(state: ControllerState): void {
 store.subscribe(renderUI);
 controller.onAction(handleAction);
 controller.onStateChange(renderKeymap);
+controller.onRawKey((rawInfo) => {
+  markInputActivated();
+  lastInputBadge.textContent = rawInfo;
+  sendDebugLog(rawInfo);
+});
 
 g2.onStatusChange((status) => {
   g2StatusPill.textContent =
     status.mode === 'connected'
-      ? 'G2 : Connecté (Simulateur / Lunettes)'
+      ? 'G2 : Connecté'
       : status.mode === 'connecting'
         ? 'G2 : Connexion…'
         : 'G2 : Aperçu navigateur';
@@ -349,34 +384,37 @@ g2.onGlassesAction((action, detail) => {
   controller.triggerFromGlasses(action, detail);
 });
 
-// Wire virtual 8BitDo Micro buttons
-document.querySelectorAll<HTMLButtonElement>('.pad-btn[data-action]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const action = btn.dataset.action as ControllerAction | undefined;
-    const label = btn.dataset.label;
-    if (action) {
-      controller.triggerVirtual(action, label);
-    }
-  });
+activateBanner.addEventListener('click', () => {
+  markInputActivated();
+  audioPlayer.playTestBeep();
+});
+
+btnTestBeep.addEventListener('click', () => {
+  markInputActivated();
+  audioPlayer.playTestBeep();
 });
 
 btnUndo.addEventListener('click', () => {
-  audioPlayer.unlock();
+  markInputActivated();
   store.undoLastReview();
 });
 
 btnSuspend.addEventListener('click', () => {
-  audioPlayer.unlock();
-  store.suspendCurrentCard();
+  markInputActivated();
+  handleSuspend();
 });
 
 btnDecksQuick.addEventListener('click', () => {
-  audioPlayer.unlock();
+  markInputActivated();
   store.goToDecks();
 });
 
+btnReplayAudio.addEventListener('click', () => {
+  replayCurrentCardAudio();
+});
+
 btnAudioToggle.addEventListener('click', () => {
-  audioPlayer.unlock();
+  markInputActivated();
   const next = !audioPlayer.isEnabled();
   audioPlayer.setEnabled(next);
   btnAudioToggle.textContent = next ? '🔊 Son : ON' : '🔇 Son : OFF';
@@ -385,172 +423,37 @@ btnAudioToggle.addEventListener('click', () => {
   }
 });
 
-window.addEventListener('pointerdown', () => audioPlayer.unlock(), { passive: true });
-window.addEventListener('keydown', () => audioPlayer.unlock(), { passive: true });
-
-audioPlayer.onStatusChange((info) => {
-  if (info) {
-    lastInputBadge.textContent = info;
-  }
-});
-
-btnBackDecks.addEventListener('click', () => {
-  store.goToDecks();
-});
-
-btnResetDeck.addEventListener('click', () => {
-  store.resetDeckProgress();
+btnSync.addEventListener('click', () => {
+  markInputActivated();
+  void runSync(true);
 });
 
 btnResetKeys.addEventListener('click', () => {
   controller.resetBindings();
 });
 
-fileInput.addEventListener('change', async () => {
-  const file = fileInput.files?.[0];
-  if (!file) return;
-  try {
-    const text = await file.text();
-    const { deck, cards } = parseAnkiTextExport(text, file.name);
-    if (cards.length === 0) {
-      syncFeedback.textContent = 'Aucune carte trouvée dans ce fichier (format attendu : Recto [Tab] Verso).';
-      return;
-    }
-    store.importDeck(deck, cards);
-    syncFeedback.textContent = `Paquet « ${deck.name} » importé (${cards.length} cartes).`;
-  } catch (err) {
-    syncFeedback.textContent = `Erreur d'import : ${err instanceof Error ? err.message : String(err)}`;
-  } finally {
-    fileInput.value = '';
+window.addEventListener('pointerdown', markInputActivated, { passive: true });
+window.addEventListener('keydown', markInputActivated, { capture: true, passive: true });
+window.addEventListener('focus', () => controller.focusDocument());
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    controller.focusDocument();
   }
 });
 
-btnAnkiConnectSync.addEventListener('click', async () => {
-  const url = getAnkiConnectUrl();
-  syncFeedback.textContent = 'Connexion à AnkiConnect…';
-  ankiConnectDecksRow.innerHTML = '';
-
-  try {
-    const deckNames = await fetchDecks(url);
-    if (deckNames.length === 0) {
-      syncFeedback.textContent = 'Aucun paquet trouvé sur AnkiConnect.';
-      return;
-    }
-    syncFeedback.textContent = `${deckNames.length} paquet(s) trouvé(s). Cliquez sur un paquet pour charger ses cartes :`;
-    for (const name of deckNames.slice(0, 12)) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-sm btn-secondary';
-      btn.textContent = name;
-      btn.addEventListener('click', async () => {
-        syncFeedback.textContent = `Chargement de « ${name} »…`;
-        try {
-          const { deck, cards } = await fetchDueCards(name, url);
-          store.importDeck(deck, cards);
-          syncFeedback.textContent = `Paquet « ${name} » synchronisé (${cards.length} cartes à revoir).`;
-        } catch (err) {
-          syncFeedback.textContent = `Erreur de chargement : ${err instanceof Error ? err.message : String(err)}`;
-        }
-      });
-      ankiConnectDecksRow.appendChild(btn);
-    }
-  } catch (err) {
-    syncFeedback.textContent =
-      `Impossible de joindre ${url}. Vérifiez AnkiConnect (CORS autorisé) ou utilisez l'import .txt/.tsv. (${
-        err instanceof Error ? err.message : String(err)
-      })`;
+audioPlayer.onStatusChange((info) => {
+  if (info) {
+    lastInputBadge.textContent = info;
+    sendDebugLog(`audio: ${info}`);
   }
-});
-
-async function openLocalAnkiDeck(d: { id: string; name: string }): Promise<void> {
-  syncFeedback.textContent = `Chargement de « ${d.name} »…`;
-  try {
-    const res = await fetch(
-      `/api/local-anki/cards?deckId=${encodeURIComponent(d.id)}&limit=40`,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const payload = (await res.json()) as { deck: Deck; cards: Card[] };
-    if (payload.cards.length === 0) {
-      syncFeedback.textContent = `Le paquet « ${d.name} » n'a aucune carte à afficher.`;
-      return;
-    }
-    store.importDeck(payload.deck, payload.cards);
-    syncFeedback.textContent = `Paquet Anki réel « ${d.name} » chargé (${payload.cards.length} cartes).`;
-  } catch (err) {
-    syncFeedback.textContent = `Erreur chargement paquet : ${err instanceof Error ? err.message : String(err)}`;
-  }
-}
-
-async function openSelectedDeck(): Promise<void> {
-  const deck = store.getSelectedDeck();
-  if (!deck) return;
-  if (
-    deck.source === 'local-anki' &&
-    deck.remoteDeckId &&
-    !store.hasLoadedCardsForDeck(deck.id)
-  ) {
-    await openLocalAnkiDeck({ id: deck.remoteDeckId, name: deck.name });
-    return;
-  }
-  store.startSelectedDeck();
-}
-
-async function loadLocalAnkiDecks(silentOnError: boolean): Promise<void> {
-  if (!silentOnError) {
-    syncFeedback.textContent = 'Lecture de la collection Anki locale…';
-  }
-  try {
-    const response = await fetch('/api/local-anki/decks');
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    const data = (await response.json()) as {
-      profile: string;
-      decks: LocalAnkiDeckSummary[];
-    };
-
-    localAnkiDecksRow.innerHTML = '';
-    const nonEmpty = data.decks.slice(0, 15);
-    if (nonEmpty.length === 0) {
-      if (!silentOnError) {
-        syncFeedback.textContent = 'Aucun paquet trouvé dans Anki local.';
-      }
-      return;
-    }
-
-    store.setLocalAnkiCatalog(nonEmpty);
-
-    for (const d of nonEmpty) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-sm btn-secondary';
-      btn.textContent = `${d.name} (${d.dueCards}/${d.totalCards})`;
-      btn.addEventListener('click', () => {
-        void openLocalAnkiDeck(d);
-      });
-      localAnkiDecksRow.appendChild(btn);
-    }
-
-    if (!silentOnError) {
-      syncFeedback.textContent = `Profil Anki « ${data.profile} » : ${data.decks.length} paquet(s) détecté(s).`;
-    }
-  } catch (err) {
-    if (!silentOnError) {
-      syncFeedback.textContent = `Anki local indisponible : ${err instanceof Error ? err.message : String(err)}`;
-    }
-  }
-}
-
-btnLocalAnkiLoad.addEventListener('click', () => {
-  void loadLocalAnkiDecks(false);
-});
-
-controller.onRawKey((rawInfo) => {
-  lastInputBadge.textContent = rawInfo;
 });
 
 // Boot
 controller.start();
 renderUI();
-void g2.init(store.getG2ViewPayload());
-void loadLocalAnkiDecks(true);
+void g2.init(store.getG2ViewPayload()).then(() => {
+  controller.focusDocument();
+});
+window.setTimeout(() => controller.focusDocument(), 300);
+window.setTimeout(() => controller.focusDocument(), 1000);
+void runSync(false);

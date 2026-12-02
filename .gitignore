@@ -5,3 +5,6 @@ dist/
 *.log
 .env
 .env.*
+android-bridge/.gradle/
+android-bridge/**/build/
+android-bridge/local.properties

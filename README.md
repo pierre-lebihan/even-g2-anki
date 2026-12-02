@@ -2,6 +2,8 @@
 
 An **Even Hub** application (TypeScript + Vite + `@evenrealities/even_hub_sdk`) to review your **Anki** flashcards directly on **Even Realities G2** smart glasses (576 × 288 monochrome green HUD), controlled with an **8BitDo Micro** controller (Keyboard `K`-mode or Gamepad `D`/`S`-mode), a standard keyboard, or G2 temple / R1 ring gestures.
 
+Includes a companion **Android Bridge APK** (`android-bridge/`) so you can review directly from **AnkiDroid** on your phone with offline audio — no Mac or Wi-Fi needed at the park.
+
 ---
 
 ## Features
@@ -9,17 +11,15 @@ An **Even Hub** application (TypeScript + Vite + `@evenrealities/even_hub_sdk`) 
 - **576 × 288 Even G2 HUD** (`@evenrealities/even_hub_sdk`): clean 3-container layout (header, bordered card body, footer hints) with serialized BLE updates.
 - **8BitDo Micro Ready**:
   - **Keyboard (`K`-mode)** with factory key support + built-in live key remapper (`localStorage`).
-  - **Gamepad (`D` / `S`-mode)** via `navigator.getGamepads()` (A/B/X/Y, L1/R1/L2/R2, Select/Start, D-Pad & axes).
+  - **Gamepad (`D` / `S`-mode)** via `navigator.getGamepads()` (A/B/X/Y, L1/L2/R2, Select/Start, D-Pad & axes).
   - **G2 Temple / R1 Ring**: Tap (`primary`), Double-tap (`undo`), Swipe ↑/↓ (`up`/`down`).
 - **Full Review Flow**:
   - **SM-2 Spaced Repetition** with interval previews (`1m`, `10m`, `4j`, etc.).
-  - **Undo / Previous Card** (`undo`) separated from **Back to Decks** (`decks`).
-  - **Suspend Card** (`suspend`) with full Undo support.
-- **Anki Audio Playback**: extracts `[sound:...]` tags (including reversed cards) and streams audio from Anki's `collection.media` folder (`GET`/`HEAD` + HTTP `Range` support) to your phone/earbuds on card show/flip, plus a manual **Replay Audio** button.
+  - **Undo / Previous Card** (`L` / `←`) separated from **Back to Decks** (`−` / Start / `Esc`).
+  - **Suspend Card** (`L2` / `Suppr`) with full Undo support.
+- **Anki Audio Playback (Web Audio API + HTMLAudio fallback)**: extracts `[sound:...]` tags (including reversed cards) and plays audio from `collection.media` (`GET`/`HEAD` + HTTP `Range` support) on card show/flip, plus a manual **Replay Audio** button (`R2` / `V`).
 - **Bitmap Glyph Fallback (200 × 100 PNG)**: automatically renders italic, cursive, combining-diacritic (e.g. Bulgarian cursive `ƨ`, `ш̲`, `m̅`, `ŭ`), and rare Unicode cards onto an HTML5 Canvas PNG and sends them via `ImageContainerProperty` + `updateImageRawData`.
-- **Works With or Without Glasses**:
-  - Official **EvenHub Simulator** (`@evenrealities/evenhub-simulator`).
-  - Built-in browser 576 × 288 HUD mirror & clickable virtual 8BitDo Micro pad.
+- **Standalone Park / Offline Mode (`android-bridge/`)**: Android foreground service (`http://127.0.0.1:8765`) reading AnkiDroid's `ContentProvider` (`com.ichi2.anki.flashcards`) and `collection.media` audio, and syncing reviews/suspensions back to AnkiDroid.
 
 ---
 
@@ -64,36 +64,41 @@ Requires **Node.js 22+** (uses built-in `node:sqlite` in Node 22.5+ / 24+).
 | --- | --- | --- | --- | --- | --- |
 | **OK / Show / Good** | Open deck | Show answer | Rate **Good** | `Space`, `Enter`, `→`, `A`, `F`, `G` | `A`, `D-Pad →` |
 | **Again** | — | — | Rate **Again** | `1`, `B`, `J` | `B` |
-| **Hard** | — | — | Rate **Hard** | `2`, `X`, `H` | `X` |
-| **Good** | — | Show answer | Rate **Good** | `3`, `Y`, `I` | `R1` |
-| **Easy** | — | — | Rate **Easy** | `4`, `R`, `M` | `Y` |
+| **Hard** | — | — | Rate **Hard** | `2`, `Y`, `I` | `Y` |
+| **Good** | — | Show answer | Rate **Good** | `3` | — |
+| **Easy** | — | — | Rate **Easy** | `4`, `X`, `H` | `X` |
 | **Up / Down** | Move cursor | — | — | `↑` / `↓`, `W` / `S`, `C` / `D` | `D-Pad ↑` / `↓` |
-| **Undo (Previous card)** | — | Previous card | Undo to previous card | `Backspace`, `←`, `Z`, `U`, `L`, `E` | `L1`, `D-Pad ←` |
-| **Back to Decks** | — | Return to decks | Return to decks | `Esc`, `O`, `N`, `K` | `Select`, `Start` |
+| **Undo (Previous card)** | — | Previous card | Undo to previous card | `Backspace`, `←`, `Z`, `U`, `L`, `E`, `K` | `L1`, `D-Pad ←` |
+| **Back to Decks** | — | Return to decks | Return to decks | `Esc`, `O`, `N` | `Select`, `Start` |
 | **Suspend Card** | — | Suspend card | Suspend card | `Delete`, `P`, `Q` | `L2` |
 | **Replay Audio** | — | Replay front audio | Replay back audio | `V`, `T` | `R2` |
 
-All keyboard / `K`-mode bindings can be customized live in the companion UI (*Attribuer* → press any button on your 8BitDo Micro).
+*(Button `R` / `R1` is intentionally left unbound to prevent accidental taps.)*
+
+All keyboard / `K`-mode bindings can be customized live in the companion UI (*Personnaliser les touches (Mode K)*).
 
 ---
 
-## Connecting Your Anki Decks
+## Offline / Park Mode with Android Bridge (`android-bridge/`)
 
-1. **Local Anki Desktop Bridge (Automatic in `npm run dev`)**:
-   - Reads a temporary snapshot of your Anki `collection.anki2` and `collection.media` **read-only** (never locks Anki Desktop).
-   - Auto-detects standard Anki data directories on macOS (`~/Library/Application Support/Anki2`), Linux (`~/.local/share/Anki2`), and Windows (`%APPDATA%/Anki2`), or override via `ANKI_DATA_DIR=/path/to/Anki2`.
-2. **Import `.txt` / `.tsv` Export**:
-   - In Anki Desktop or AnkiDroid: *Export → Notes in Plain Text (.txt)*, then upload in the companion UI.
-3. **AnkiConnect (`http://127.0.0.1:8765`)**:
-   - Works with the AnkiConnect add-on (remember to allow your dev origin in `webCorsOriginList`) or any Android localhost AnkiConnect-compatible bridge.
+The web app automatically tries `http://127.0.0.1:8765` (the Android AnkiDroid Bridge) first, then falls back to the Mac Vite dev server (`/api/local-anki`).
 
----
+### Build & Install the Android Bridge APK
 
-## Using Outside Home Wi-Fi (On the Go / Offline)
-
-When running via `npm run dev` + `evenhub qr`, the phone WebView loads the app and audio files from your computer over Wi-Fi:
-- **Quick remote access anywhere (0 code changes)**: run **Tailscale** on both your computer and phone and generate the QR code with your computer's Tailscale IP (`npx evenhub qr --url http://<TAILSCALE_IP>:5173`).
-- **Fully standalone without a computer**: package the production build into an `.ehpk` (`npm run build && npx evenhub pack app.json ./dist -o even-g2-anki.ehpk`) and distribute via Even Hub beta channel (`evenhub upload` / `evenhub promote --to beta`). Imported `.txt`/`.tsv` decks work offline, and AnkiDroid on Android can be paired with a local HTTP bridge on `127.0.0.1:8765`.
+1. Build the APK (requires JDK 17, Gradle, Android SDK 35):
+   ```bash
+   gradle -p android-bridge assembleDebug
+   ```
+   Output: `android-bridge/app/build/outputs/apk/debug/app-debug.apk`.
+2. Install on your Android phone (with **AnkiDroid** already installed):
+   ```bash
+   adb install -r android-bridge/app/build/outputs/apk/debug/app-debug.apk
+   ```
+3. Open **Even G2 Anki Bridge** on the phone:
+   - Tap **1. Autoriser l'accès à AnkiDroid**
+   - Verify **2. Serveur HTTP 127.0.0.1:8765 : ACTIF**
+   - *(Optional, for audio)* Tap **3. Choisir le dossier audio AnkiDroid** and pick AnkiDroid's `collection.media` folder.
+4. Package & sideload the `.ehpk` into Even Hub beta (`npm run build && npx evenhub pack app.json ./dist -o even-g2-anki.ehpk`) to run 100% offline anywhere without a computer.
 
 ---
 

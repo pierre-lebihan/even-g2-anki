@@ -1,17 +1,17 @@
 import type { ControllerAction, KeyBindings } from '../types';
 
-const KEYBINDINGS_STORAGE_KEY = 'even-g2-anki:keybindings:v3';
+const KEYBINDINGS_STORAGE_KEY = 'even-g2-anki:keybindings:v4';
 
 export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   primary: ['Space', 'Enter', 'ArrowRight', 'KeyA', 'KeyF', 'KeyG'],
   again: ['Digit1', 'KeyB', 'KeyJ'],
-  hard: ['Digit2', 'KeyX', 'KeyH'],
-  good: ['Digit3', 'KeyY', 'KeyI'],
-  easy: ['Digit4', 'KeyR', 'KeyM'],
+  hard: ['Digit2', 'KeyY', 'KeyI'],
+  good: ['Digit3'],
+  easy: ['Digit4', 'KeyX', 'KeyH'],
   up: ['ArrowUp', 'KeyW', 'KeyC'],
   down: ['ArrowDown', 'KeyS', 'KeyD'],
-  undo: ['Backspace', 'ArrowLeft', 'KeyZ', 'KeyU', 'KeyL', 'KeyE'],
-  decks: ['Escape', 'KeyO', 'KeyN', 'KeyK'],
+  undo: ['Backspace', 'ArrowLeft', 'KeyZ', 'KeyU', 'KeyL', 'KeyE', 'KeyK'],
+  decks: ['Escape', 'KeyO', 'KeyN'],
   suspend: ['Delete', 'KeyP', 'KeyQ'],
   replayAudio: ['KeyV', 'KeyT'],
 };
@@ -19,9 +19,9 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
 export const ACTION_LABELS: Record<ControllerAction, string> = {
   primary: 'OK / Réponse / Bien (A)',
   again: 'À revoir (B / 1)',
-  hard: 'Difficile (X / 2)',
-  good: 'Bien (Y / 3)',
-  easy: 'Facile (R / 4)',
+  hard: 'Difficile (Y / 2)',
+  good: 'Bien (3)',
+  easy: 'Facile (X / 4)',
   up: 'Monter (↑)',
   down: 'Descendre (↓)',
   undo: 'Carte précédente / Annuler (L / ←)',
@@ -48,10 +48,9 @@ export interface ControllerState {
 const GAMEPAD_BUTTON_MAP: Array<[number, ControllerAction, string]> = [
   [0, 'primary', 'A'],
   [1, 'again', 'B'],
-  [2, 'hard', 'X'],
-  [3, 'easy', 'Y'],
+  [2, 'easy', 'X'],
+  [3, 'hard', 'Y'],
   [4, 'undo', 'L1'],
-  [5, 'good', 'R1'],
   [6, 'suspend', 'L2'],
   [7, 'replayAudio', 'R2'],
   [8, 'decks', 'Select'],
@@ -88,6 +87,7 @@ export function formatKeyCode(code: string): string {
   if (code === 'ArrowRight') return '→';
   if (code === 'Backspace') return 'Retour';
   if (code === 'Escape') return 'Échap';
+  if (code === 'Delete') return 'Suppr';
   return code;
 }
 
@@ -111,16 +111,32 @@ export class InputController {
     this.loadBindings();
   }
 
+  focusDocument(): void {
+    try {
+      window.focus();
+      const app = document.getElementById('app');
+      if (app) {
+        if (!app.hasAttribute('tabindex')) {
+          app.setAttribute('tabindex', '-1');
+        }
+        app.focus({ preventScroll: true });
+      }
+    } catch {
+      // Ignore focus errors in restricted WebViews
+    }
+  }
+
   start(): void {
-    window.addEventListener('keydown', this.handleKeyDown);
+    document.addEventListener('keydown', this.handleKeyDown, { capture: true });
     window.addEventListener('gamepadconnected', this.handleGamepadChange);
     window.addEventListener('gamepaddisconnected', this.handleGamepadChange);
+    this.focusDocument();
     this.refreshConnectedGamepad();
     this.pollGamepads();
   }
 
   stop(): void {
-    window.removeEventListener('keydown', this.handleKeyDown);
+    document.removeEventListener('keydown', this.handleKeyDown, { capture: true });
     window.removeEventListener('gamepadconnected', this.handleGamepadChange);
     window.removeEventListener('gamepaddisconnected', this.handleGamepadChange);
     if (this.rafId !== null) {
@@ -233,11 +249,10 @@ export class InputController {
       }
 
       const targetAction = this.capturingAction;
-      // Remove code from other actions to avoid conflicts
       for (const action of Object.keys(this.bindings) as ControllerAction[]) {
         this.bindings[action] = this.bindings[action].filter((code) => code !== e.code);
       }
-      this.bindings[targetAction] = [e.code, ...this.bindings[targetAction]].slice(0, 6);
+      this.bindings[targetAction] = [e.code, ...this.bindings[targetAction]].slice(0, 8);
       this.capturingAction = null;
       this.saveBindings();
       this.emitState();
@@ -311,7 +326,6 @@ export class InputController {
           }
         }
 
-        // Also support D-pad exposed on axes 0/1 (common on some Android Bluetooth mappings)
         const axX = pad.axes[0] ?? 0;
         const axY = pad.axes[1] ?? 0;
         const upNow = axY < -0.65;

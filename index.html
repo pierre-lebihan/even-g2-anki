@@ -3,36 +3,39 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Even G2 Anki — 8BitDo Micro</title>
+    <title>Even G2 Anki</title>
   </head>
   <body>
-    <div id="app" class="app-shell">
+    <div id="app" class="app-shell" tabindex="-1">
       <header class="topbar">
         <div class="brand">
           <span class="brand-dot" aria-hidden="true"></span>
           <div>
             <h1>Even G2 Anki</h1>
-            <p class="subtitle">Lecteur de flashcards pour Even G2 + 8BitDo Micro</p>
+            <p class="subtitle">Anki sur lunettes Even G2 • 8BitDo Micro</p>
           </div>
         </div>
         <div class="status-pills">
           <span id="g2-status-pill" class="pill pill-warn">G2 : Connexion…</span>
-          <span id="pad-status-pill" class="pill pill-neutral">8BitDo : Mode K (clavier) / en attente</span>
-          <span id="session-pill" class="pill pill-accent">0 révisées</span>
+          <span id="pad-status-pill" class="pill pill-neutral">8BitDo : En attente</span>
+          <span id="session-pill" class="pill pill-accent">0 révisée</span>
+          <button id="btn-audio-toggle" class="btn btn-ghost btn-sm" type="button">🔊 Son : ON</button>
         </div>
       </header>
 
+      <button id="btn-activate-input" class="activate-banner" type="button">
+        Toucher une fois ici pour activer la manette &amp; le son
+      </button>
+
       <main class="main-grid">
-        <!-- Left column: Live 576x288 G2 HUD + Virtual 8BitDo Micro -->
         <section class="panel hud-panel">
           <div class="panel-header">
             <h2>Aperçu lunettes Even G2 (576 × 288 px)</h2>
             <div class="header-actions">
               <span id="last-input-badge" class="badge-muted">Aucune entrée</span>
-              <button id="btn-audio-toggle" class="btn btn-ghost btn-sm" type="button">🔊 Son : ON</button>
-              <button id="btn-undo" class="btn btn-ghost btn-sm" type="button" disabled>Précédente</button>
-              <button id="btn-suspend" class="btn btn-ghost btn-sm" type="button" disabled>Suspendre</button>
-              <button id="btn-decks-quick" class="btn btn-ghost btn-sm" type="button">Paquets</button>
+              <button id="btn-test-beep" class="btn btn-ghost btn-sm" type="button" title="Tester la sortie audio">
+                Test son
+              </button>
             </div>
           </div>
 
@@ -46,136 +49,48 @@
 
           <div class="quick-actions" id="quick-rating-bar"></div>
 
-          <div class="micro-pad-card">
-            <div class="panel-header">
-              <h3>Manette virtuelle 8BitDo Micro</h3>
-              <span class="hint-text">Cliquez ou utilisez votre 8BitDo Micro physique</span>
-            </div>
-            <div class="micro-shell">
-              <div class="micro-shoulders">
-                <div class="shoulder-pair">
-                  <button class="pad-btn shoulder" data-action="undo" data-label="L" type="button">
-                    L <span>Préc.</span>
-                  </button>
-                  <button class="pad-btn shoulder" data-action="suspend" data-label="L2" type="button">
-                    L2 <span>Susp.</span>
-                  </button>
-                </div>
-                <div class="shoulder-pair">
-                  <button class="pad-btn shoulder" data-action="replayAudio" data-label="R2" type="button">
-                    R2 <span>Son</span>
-                  </button>
-                  <button class="pad-btn shoulder" data-action="easy" data-label="R" type="button">
-                    R <span>Facile</span>
-                  </button>
-                </div>
-              </div>
-              <div class="micro-face-row">
-                <div class="dpad" aria-label="Croix directionnelle">
-                  <button class="pad-btn dpad-up" data-action="up" data-label="↑" type="button">↑</button>
-                  <button class="pad-btn dpad-left" data-action="undo" data-label="←" type="button">←</button>
-                  <div class="dpad-center" aria-hidden="true"></div>
-                  <button class="pad-btn dpad-right" data-action="primary" data-label="→" type="button">→</button>
-                  <button class="pad-btn dpad-down" data-action="down" data-label="↓" type="button">↓</button>
-                </div>
-
-                <div class="micro-center-logo">
-                  <span>8BitDo</span>
-                  <small>MICRO</small>
-                  <div class="micro-center-actions">
-                    <button class="pad-btn mini-btn" data-action="decks" data-label="−" type="button" title="Retour aux paquets">
-                      − <span>Paquets</span>
-                    </button>
-                    <button class="pad-btn mini-btn" data-action="replayAudio" data-label="+" type="button" title="Rejouer le son">
-                      + <span>Son</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div class="abxy" aria-label="Boutons A B X Y">
-                  <button class="pad-btn face-x" data-action="hard" data-label="X" type="button">
-                    X <small>Diff.</small>
-                  </button>
-                  <button class="pad-btn face-y" data-action="good" data-label="Y" type="button">
-                    Y <small>Bien</small>
-                  </button>
-                  <button class="pad-btn face-a" data-action="primary" data-label="A" type="button">
-                    A <small>Valider</small>
-                  </button>
-                  <button class="pad-btn face-b" data-action="again" data-label="B" type="button">
-                    B <small>Revoir</small>
-                  </button>
-                </div>
-              </div>
-            </div>
+          <div class="control-strip">
+            <button id="btn-undo" class="btn btn-ghost btn-sm" type="button" disabled>
+              ↩ Précédente [L]
+            </button>
+            <button id="btn-suspend" class="btn btn-ghost btn-sm" type="button" disabled>
+              ⏸ Suspendre [L2]
+            </button>
+            <button id="btn-decks-quick" class="btn btn-ghost btn-sm" type="button">
+              ☰ Paquets [−]
+            </button>
+            <button id="btn-replay-audio" class="btn btn-ghost btn-sm" type="button" disabled>
+              🔊 Rejouer [R2]
+            </button>
           </div>
         </section>
 
-        <!-- Right column: Decks, Import / AnkiConnect, 8BitDo K-mode remapper -->
         <aside class="side-column">
           <section class="panel">
             <div class="panel-header">
-              <h2>Paquets Anki</h2>
-              <div class="header-actions">
-                <button id="btn-back-decks" class="btn btn-ghost btn-sm" type="button">Liste</button>
-                <button id="btn-reset-deck" class="btn btn-ghost btn-sm" type="button">Réinitialiser</button>
-              </div>
+              <h2>Synchronisation Anki</h2>
+              <button id="btn-sync" class="btn btn-primary btn-sm" type="button">Synchroniser</button>
             </div>
-            <ul id="deck-list" class="deck-list"></ul>
+            <p id="sync-feedback" class="hint-text">Détection de la source Anki…</p>
           </section>
 
           <section class="panel">
             <div class="panel-header">
-              <h2>Importer ou synchroniser</h2>
+              <h2>Manette 8BitDo Micro</h2>
+              <span id="controller-mode-badge" class="badge-muted">Mode K / D</span>
             </div>
-            <div class="ankiconnect-box">
-              <div class="panel-header">
-                <label>Mon Anki local (Mac)</label>
-                <button id="btn-local-anki-load" class="btn btn-primary btn-sm" type="button">
-                  Charger mes vrais paquets Anki
-                </button>
-              </div>
-              <div id="local-anki-decks" class="ac-decks-row"></div>
-            </div>
-
-            <div class="import-group">
-              <label class="file-upload-label" for="anki-file-input">
-                <span>Importer un export Anki (.txt / .tsv)</span>
-                <input id="anki-file-input" type="file" accept=".txt,.tsv,.csv" />
-              </label>
-              <p class="hint-text">
-                Depuis Anki / AnkiDroid : Exporter → Notes en texte brut (séparateur tabulation).
-              </p>
-            </div>
-
-            <div class="ankiconnect-box">
-              <label for="ankiconnect-url">AnkiConnect / Pont Android (optionnel)</label>
-              <div class="input-row">
-                <input
-                  id="ankiconnect-url"
-                  type="url"
-                  value="http://127.0.0.1:8765"
-                  placeholder="http://127.0.0.1:8765"
-                />
-                <button id="btn-ankiconnect-sync" class="btn btn-secondary" type="button">
-                  Charger paquets
-                </button>
-              </div>
-              <div id="ankiconnect-decks" class="ac-decks-row"></div>
-              <p id="sync-feedback" class="hint-text"></p>
-            </div>
-          </section>
-
-          <section class="panel">
-            <div class="panel-header">
-              <h2>Mapping 8BitDo Micro (Mode K / Clavier)</h2>
-              <button id="btn-reset-keys" class="btn btn-ghost btn-sm" type="button">Défaut</button>
-            </div>
-            <p class="hint-text">
-              Basculer le switch de la 8BitDo Micro sur <strong>K</strong> (ou <strong>D</strong> pour Gamepad).
-              Cliquez sur «&nbsp;Attribuer&nbsp;» puis appuyez sur un bouton de la manette.
+            <p id="controller-summary" class="hint-text">
+              A = OK / Bien · B = Revoir · Y = Difficile · X = Facile · L = Précédente · − = Paquets · R = inactif
             </p>
-            <div id="keymap-list" class="keymap-list"></div>
+            <details class="keymap-details">
+              <summary>Personnaliser les touches (Mode K)</summary>
+              <div class="keymap-actions-top">
+                <button id="btn-reset-keys" class="btn btn-ghost btn-sm" type="button">
+                  Réinitialiser les touches
+                </button>
+              </div>
+              <div id="keymap-list" class="keymap-list"></div>
+            </details>
           </section>
         </aside>
       </main>

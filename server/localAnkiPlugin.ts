@@ -19,6 +19,8 @@ interface LocalAnkiCard {
   frontAudio?: string[];
   backAudio?: string[];
   isItalic?: boolean;
+  noteId?: number;
+  cardOrd?: number;
   reps: number;
   intervalDays: number;
   ease: number;
@@ -228,6 +230,7 @@ function queryLocalCards(deckId: string, limit: number): {
       .prepare(
         `SELECT
            CAST(c.id AS TEXT) AS cardId,
+           c.nid AS nid,
            c.ord AS ord,
            c.reps AS reps,
            c.ivl AS ivl,
@@ -249,6 +252,7 @@ function queryLocalCards(deckId: string, limit: number): {
       )
       .all(deckId, todayDays, limit) as Array<{
       cardId: string;
+      nid: number | bigint;
       ord: number | bigint;
       reps: number | bigint;
       ivl: number | bigint;
@@ -259,7 +263,8 @@ function queryLocalCards(deckId: string, limit: number): {
 
     const cards: LocalAnkiCard[] = rows.map((row) => {
       const fields = String(row.flds ?? '').split('\u001f');
-      const isReversed = Number(row.ord ?? 0) === 1 && fields.length >= 2;
+      const cardOrd = Number(row.ord ?? 0);
+      const isReversed = cardOrd === 1 && fields.length >= 2;
       const frontRaw = isReversed ? (fields[1] ?? '') : (fields[0] ?? '');
       const backRaw = isReversed
         ? (fields[0] ?? '')
@@ -291,6 +296,8 @@ function queryLocalCards(deckId: string, limit: number): {
         frontAudio: frontAudio.length > 0 ? frontAudio : undefined,
         backAudio: backAudio.length > 0 ? backAudio : undefined,
         isItalic: isItalic || undefined,
+        noteId: Number(row.nid),
+        cardOrd,
         reps: Number(row.reps ?? 0),
         intervalDays: Math.max(0, Number(row.ivl ?? 0)),
         ease: factor > 0 ? Math.max(1.3, factor / 1000) : 2.5,
@@ -312,6 +319,29 @@ export function localAnkiPlugin(): Plugin {
   return {
     name: 'local-anki-readonly-api',
     configureServer(server) {
+      server.middlewares.use('/api/debug-log', (req, res, next) => {
+        if (req.method !== 'POST') {
+          next();
+          return;
+        }
+        let body = '';
+        req.on('data', (chunk) => {
+          body += String(chunk);
+        });
+        req.on('end', () => {
+          try {
+            const parsed = JSON.parse(body) as { message?: string };
+            if (parsed.message) {
+              console.log(`[client-debug] (${req.socket.remoteAddress ?? 'unknown'}) ${parsed.message}`);
+            }
+          } catch {
+            // Ignore malformed debug logs
+          }
+          res.statusCode = 204;
+          res.end();
+        });
+      });
+
       server.middlewares.use('/api/local-anki', (req, res, next) => {
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           next();
@@ -349,10 +379,12 @@ export function localAnkiPlugin(): Plugin {
               safeName,
             );
             if (!fs.existsSync(mediaPath)) {
+              console.log(`[local-anki] 404 media=${safeName}`);
               res.statusCode = 404;
               res.end('Media not found');
               return;
             }
+            console.log(`[local-anki] ${req.method} /media/${safeName} (${req.socket.remoteAddress ?? 'unknown'})`);
 
             const stat = fs.statSync(mediaPath);
             const ext = path.extname(safeName).toLowerCase();

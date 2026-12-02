@@ -1,0 +1,657 @@
+package com.pierrelebihan.eveng2ankibridge
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.IBinder
+import androidx.documentfile.provider.DocumentFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+class AnkiBridgeService : Service() {
+
+    companion object {
+        const val PORT = 8765
+        const val PREFS_NAME = "even_g2_anki_bridge_prefs"
+        const val PREF_MEDIA_TREE_URI = "media_tree_uri"
+        private const val CHANNEL_ID = "even_g2_anki_bridge_channel"
+        private const val NOTIF_ID = 1042
+
+        val isRunning = AtomicBoolean(false)
+
+        private val DECKS_URI: Uri = Uri.parse("content://com.ichi2.anki.flashcards/decks")
+        private val SCHEDULE_URI: Uri = Uri.parse("content://com.ichi2.anki.flashcards/schedule")
+        private val SOUND_REGEX = Regex("""\[sound:([^\]]+)]""", RegexOption.IGNORE_CASE)
+        private val ITALIC_REGEX = Regex("""<(i|em)\b|font-style\s*:\s*italic""", RegexOption.IGNORE_CASE)
+
+        private val MIME_TYPES = mapOf(
+            ".mp3" to "audio/mpeg",
+            ".ogg" to "audio/ogg",
+            ".oga" to "audio/ogg",
+            ".wav" to "audio/wav",
+            ".m4a" to "audio/mp4",
+            ".aac" to "audio/aac",
+            ".opus" to "audio/opus",
+            ".webm" to "audio/webm",
+            ".flac" to "audio/flac"
+        )
+    }
+
+    private var serverSocket: ServerSocket? = null
+    private var acceptThread: Thread? = null
+    private val pool: ExecutorService = Executors.newFixedThreadPool(8)
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundCompat()
+        if (isRunning.compareAndSet(false, true)) {
+            startHttpServer()
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning.set(false)
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {
+        }
+        serverSocket = null
+        acceptThread?.interrupt()
+        pool.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Even G2 Anki Bridge",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            channel.description = "Pont HTTP local AnkiDroid sur 127.0.0.1:$PORT"
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.createNotificationChannel(channel)
+        }
+    }
+
+    private fun startForegroundCompat() {
+        val openIntent = Intent(this, MainActivity::class.java)
+        val pending = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            android.app.Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            android.app.Notification.Builder(this)
+        }
+
+        val notif = builder
+            .setContentTitle("Even G2 Anki Bridge actif")
+            .setContentText("Pont AnkiDroid prêt sur 127.0.0.1:$PORT")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentIntent(pending)
+            .setOngoing(true)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun startHttpServer() {
+        acceptThread = Thread {
+            try {
+                val socket = ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"))
+                serverSocket = socket
+                while (isRunning.get() && !socket.isClosed) {
+                    val client = socket.accept()
+                    pool.execute { handleClient(client) }
+                }
+            } catch (_: Exception) {
+                isRunning.set(false)
+            }
+        }.apply {
+            name = "AnkiBridgeHttpAccept"
+            start()
+        }
+    }
+
+    private fun handleClient(socket: Socket) {
+        socket.use { s ->
+            s.soTimeout = 10_000
+            val input = BufferedInputStream(s.getInputStream())
+            val output = s.getOutputStream()
+
+            val requestLine = readAsciiLine(input) ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase(Locale.US)
+            val rawTarget = parts[1]
+
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val line = readAsciiLine(input) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    headers[line.substring(0, colon).trim().lowercase(Locale.US)] =
+                        line.substring(colon + 1).trim()
+                }
+            }
+
+            if (method == "OPTIONS") {
+                sendTextResponse(output, 204, "No Content", "text/plain", "")
+                return
+            }
+
+            val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+            val bodyBytes = if (contentLength > 0 && contentLength <= 1_048_576) {
+                readExactBytes(input, contentLength)
+            } else {
+                ByteArray(0)
+            }
+
+            val qIdx = rawTarget.indexOf('?')
+            val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+            val query = if (qIdx >= 0) rawTarget.substring(qIdx + 1) else ""
+
+            try {
+                when {
+                    (method == "GET" || method == "HEAD") && path == "/api/local-anki/decks" -> {
+                        val json = queryDecksJson()
+                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", if (method == "HEAD") "" else json)
+                    }
+
+                    (method == "GET" || method == "HEAD") && path == "/api/local-anki/cards" -> {
+                        val params = parseQueryParams(query)
+                        val deckId = params["deckId"] ?: ""
+                        val limit = (params["limit"]?.toIntOrNull() ?: 40).coerceIn(1, 100)
+                        if (deckId.isEmpty()) {
+                            sendJsonError(output, 400, "Paramètre deckId manquant")
+                        } else {
+                            val json = queryCardsJson(deckId, limit)
+                            sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", if (method == "HEAD") "" else json)
+                        }
+                    }
+
+                    method == "POST" && path == "/api/local-anki/answer" -> {
+                        val payload = JSONObject(String(bodyBytes, Charsets.UTF_8))
+                        val noteId = payload.optLong("noteId", -1L)
+                        val cardOrd = payload.optInt("cardOrd", -1)
+                        val ease = payload.optInt("ease", 3).coerceIn(1, 4)
+                        val timeTakenMs = payload.optLong("timeTakenMs", 5000L)
+                        val ok = submitAnswer(noteId, cardOrd, ease, timeTakenMs)
+                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", JSONObject().put("ok", ok).toString())
+                    }
+
+                    method == "POST" && path == "/api/local-anki/suspend" -> {
+                        val payload = JSONObject(String(bodyBytes, Charsets.UTF_8))
+                        val noteId = payload.optLong("noteId", -1L)
+                        val cardOrd = payload.optInt("cardOrd", -1)
+                        val ok = submitSuspend(noteId, cardOrd)
+                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", JSONObject().put("ok", ok).toString())
+                    }
+
+                    (method == "GET" || method == "HEAD") && path.startsWith("/api/local-anki/media/") -> {
+                        val encodedName = path.removePrefix("/api/local-anki/media/")
+                        val filename = File(URLDecoder.decode(encodedName, "UTF-8")).name
+                        serveMedia(output, filename, method == "HEAD", headers["range"])
+                    }
+
+                    else -> {
+                        sendJsonError(output, 404, "Route inconnue")
+                    }
+                }
+            } catch (sec: SecurityException) {
+                sendJsonError(output, 403, "Permission AnkiDroid manquante: ${sec.message}")
+            } catch (e: Exception) {
+                sendJsonError(output, 500, e.message ?: "Erreur interne")
+            }
+        }
+    }
+
+    private fun queryDecksJson(): String {
+        val decksArray = JSONArray()
+        contentResolver.query(DECKS_URI, null, null, null, null)?.use { cursor ->
+            val idxId = cursor.getColumnIndex("deck_id")
+            val idxName = cursor.getColumnIndex("deck_name")
+            val idxCounts = cursor.getColumnIndex("deck_counts")
+
+            while (cursor.moveToNext()) {
+                val id = if (idxId >= 0) cursor.getLong(idxId).toString() else continue
+                val name = if (idxName >= 0) cursor.getString(idxName) ?: "Anki" else "Anki"
+                var due = 0
+                if (idxCounts >= 0) {
+                    val rawCounts = cursor.getString(idxCounts)
+                    if (!rawCounts.isNullOrEmpty()) {
+                        try {
+                            val arr = JSONArray(rawCounts)
+                            for (i in 0 until minOf(3, arr.length())) {
+                                due += arr.optInt(i, 0)
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                decksArray.put(
+                    JSONObject()
+                        .put("id", id)
+                        .put("name", name)
+                        .put("totalCards", maxOf(due, 1))
+                        .put("dueCards", due)
+                )
+            }
+        }
+
+        // Sort decks by dueCards descending
+        val list = mutableListOf<JSONObject>()
+        for (i in 0 until decksArray.length()) {
+            list.add(decksArray.getJSONObject(i))
+        }
+        list.sortByDescending { it.optInt("dueCards", 0) }
+
+        val sorted = JSONArray()
+        for (item in list) sorted.put(item)
+
+        return JSONObject()
+            .put("profile", "AnkiDroid")
+            .put("decks", sorted)
+            .toString()
+    }
+
+    private fun queryDeckName(deckId: String): String {
+        contentResolver.query(DECKS_URI, null, null, null, null)?.use { cursor ->
+            val idxId = cursor.getColumnIndex("deck_id")
+            val idxName = cursor.getColumnIndex("deck_name")
+            while (cursor.moveToNext()) {
+                if (idxId >= 0 && cursor.getLong(idxId).toString() == deckId) {
+                    return if (idxName >= 0) cursor.getString(idxName) ?: "AnkiDroid" else "AnkiDroid"
+                }
+            }
+        }
+        return "AnkiDroid"
+    }
+
+    private fun queryCardsJson(deckId: String, limit: Int): String {
+        val deckName = queryDeckName(deckId)
+        val localDeckId = "local-$deckId"
+        val cardsArray = JSONArray()
+
+        contentResolver.query(
+            SCHEDULE_URI,
+            null,
+            "limit=?,deckID=?",
+            arrayOf(limit.toString(), deckId),
+            null
+        )?.use { cursor ->
+            val idxNoteId = cursor.getColumnIndex("note_id")
+            val idxCardOrd = cursor.getColumnIndex("card_ord")
+
+            while (cursor.moveToNext()) {
+                if (idxNoteId < 0 || idxCardOrd < 0) continue
+                val noteId = cursor.getLong(idxNoteId)
+                val cardOrd = cursor.getInt(idxCardOrd)
+
+                val flds = queryNoteFields(noteId)
+                val fields = flds?.split("\u001f") ?: emptyList()
+
+                var frontRaw = ""
+                var backRaw = ""
+                var extraRaw = ""
+
+                if (fields.isNotEmpty()) {
+                    val isReversed = cardOrd == 1 && fields.size >= 2
+                    frontRaw = if (isReversed) fields[1] else fields[0]
+                    backRaw = if (isReversed) {
+                        fields[0]
+                    } else {
+                        fields.getOrNull(1)?.takeIf { it.isNotBlank() }
+                            ?: fields.drop(1).filter { it.isNotBlank() }.joinToString("\n")
+                    }
+                    extraRaw = fields.drop(2).joinToString("\n")
+                } else {
+                    val simple = querySimpleCard(noteId, cardOrd)
+                    frontRaw = simple.first
+                    backRaw = simple.second
+                }
+
+                val frontAudio = extractSounds(frontRaw).toMutableList()
+                val backAudio = extractSounds(backRaw).toMutableList()
+                val extraAudio = extractSounds(extraRaw)
+                if (extraAudio.isNotEmpty()) {
+                    if (frontAudio.isEmpty()) frontAudio.addAll(extraAudio)
+                    if (backAudio.isEmpty()) backAudio.addAll(extraAudio)
+                }
+
+                val front = cleanAnkiHtml(frontRaw).ifBlank { "(Recto vide)" }
+                val back = cleanAnkiHtml(backRaw).ifBlank { "(Verso vide)" }
+                val isItalic = ITALIC_REGEX.containsMatchIn(frontRaw) ||
+                    ITALIC_REGEX.containsMatchIn(backRaw) ||
+                    front.contains("(cursive)", ignoreCase = true) ||
+                    back.contains("(cursive)", ignoreCase = true)
+
+                val cardJson = JSONObject()
+                    .put("id", "ankidroid-$noteId-$cardOrd")
+                    .put("deckId", localDeckId)
+                    .put("front", front)
+                    .put("back", back)
+                    .put("noteId", noteId)
+                    .put("cardOrd", cardOrd)
+                    .put("reps", 1)
+                    .put("intervalDays", 1)
+                    .put("ease", 2.5)
+                    .put("lapses", 0)
+                    .put("dueAt", 0)
+
+                if (frontAudio.isNotEmpty()) {
+                    cardJson.put("frontAudio", JSONArray(frontAudio))
+                }
+                if (backAudio.isNotEmpty()) {
+                    cardJson.put("backAudio", JSONArray(backAudio))
+                }
+                if (isItalic) {
+                    cardJson.put("isItalic", true)
+                }
+
+                cardsArray.put(cardJson)
+            }
+        }
+
+        val deckJson = JSONObject()
+            .put("id", localDeckId)
+            .put("name", deckName)
+            .put("source", "local-anki")
+
+        return JSONObject()
+            .put("deck", deckJson)
+            .put("cards", cardsArray)
+            .toString()
+    }
+
+    private fun queryNoteFields(noteId: Long): String? {
+        val noteUri = Uri.parse("content://com.ichi2.anki.flashcards/notes/$noteId")
+        contentResolver.query(noteUri, arrayOf("flds"), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex("flds")
+                if (idx >= 0) return c.getString(idx)
+            }
+        }
+        return null
+    }
+
+    private fun querySimpleCard(noteId: Long, cardOrd: Int): Pair<String, String> {
+        val cardUri = Uri.parse("content://com.ichi2.anki.flashcards/notes/$noteId/cards/$cardOrd")
+        contentResolver.query(cardUri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val qIdx = c.getColumnIndex("question_simple")
+                val aIdx = c.getColumnIndex("answer_simple")
+                val q = if (qIdx >= 0) c.getString(qIdx) ?: "" else ""
+                val a = if (aIdx >= 0) c.getString(aIdx) ?: "" else ""
+                return q to a
+            }
+        }
+        return "" to ""
+    }
+
+    private fun submitAnswer(noteId: Long, cardOrd: Int, ease: Int, timeTakenMs: Long): Boolean {
+        if (noteId < 0 || cardOrd < 0) return false
+        val values = ContentValues().apply {
+            put("note_id", noteId)
+            put("card_ord", cardOrd)
+            put("ease", ease)
+            put("time_taken", timeTakenMs)
+        }
+        return contentResolver.update(SCHEDULE_URI, values, null, null) > 0
+    }
+
+    private fun submitSuspend(noteId: Long, cardOrd: Int): Boolean {
+        if (noteId < 0 || cardOrd < 0) return false
+        val values = ContentValues().apply {
+            put("note_id", noteId)
+            put("card_ord", cardOrd)
+            put("suspend", 1)
+        }
+        return contentResolver.update(SCHEDULE_URI, values, null, null) > 0
+    }
+
+    private fun extractSounds(raw: String): List<String> {
+        if (raw.isEmpty()) return emptyList()
+        return SOUND_REGEX.findAll(raw).mapNotNull { match ->
+            val name = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (name.isEmpty()) null
+            else "http://127.0.0.1:$PORT/api/local-anki/media/${URLEncoder.encode(name, "UTF-8").replace("+", "%20")}"
+        }.toList()
+    }
+
+    private fun cleanAnkiHtml(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val cleaned = raw
+            .replace(Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), "")
+            .replace(SOUND_REGEX, "")
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("</(p|div|li|tr|h[1-6])>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("<hr\\s*/?>", RegexOption.IGNORE_CASE), "\n---\n")
+            .replace(Regex("<[^>]+>"), "")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+
+        return cleaned.lines()
+            .map { it.trim() }
+            .filterIndexed { idx, line -> line.isNotEmpty() || idx > 0 }
+            .joinToString("\n")
+            .trim()
+    }
+
+    private fun serveMedia(output: OutputStream, filename: String, isHead: Boolean, rangeHeader: String?) {
+        if (filename.isBlank() || filename.contains("..")) {
+            sendTextResponse(output, 400, "Bad Request", "text/plain", "Invalid filename")
+            return
+        }
+
+        val dotIdx = filename.lastIndexOf('.')
+        val ext = if (dotIdx >= 0) filename.substring(dotIdx).lowercase(Locale.US) else ""
+        val mime = MIME_TYPES[ext] ?: "application/octet-stream"
+
+        // 1. Try SAF persisted collection.media folder
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val treeUriStr = prefs.getString(PREF_MEDIA_TREE_URI, null)
+        if (!treeUriStr.isNullOrBlank()) {
+            val treeDoc = DocumentFile.fromTreeUri(this, Uri.parse(treeUriStr))
+            val doc = treeDoc?.findFile(filename)
+            if (doc != null && doc.exists()) {
+                val totalLen = doc.length()
+                contentResolver.openInputStream(doc.uri)?.use { stream ->
+                    sendStreamResponse(output, stream, totalLen, mime, isHead, rangeHeader)
+                    return
+                }
+            }
+        }
+
+        // 2. Fallback to standard AnkiDroid external paths
+        val extRoot = Environment.getExternalStorageDirectory()
+        val candidates = listOf(
+            File(extRoot, "AnkiDroid/collection.media/$filename"),
+            File(extRoot, "Android/data/com.ichi2.anki/files/AnkiDroid/collection.media/$filename")
+        )
+        for (file in candidates) {
+            if (file.exists() && file.canRead()) {
+                FileInputStream(file).use { stream ->
+                    sendStreamResponse(output, stream, file.length(), mime, isHead, rangeHeader)
+                    return
+                }
+            }
+        }
+
+        sendTextResponse(output, 404, "Not Found", "text/plain", "Media not found")
+    }
+
+    private fun sendStreamResponse(
+        output: OutputStream,
+        stream: InputStream,
+        totalLen: Long,
+        mime: String,
+        isHead: Boolean,
+        rangeHeader: String?
+    ) {
+        val bytes = stream.readBytes()
+        val size = if (totalLen > 0) totalLen.toInt() else bytes.size
+
+        if (!rangeHeader.isNullOrBlank()) {
+            val match = Regex("^bytes=(\\d+)-(\\d*)$", RegexOption.IGNORE_CASE).find(rangeHeader.trim())
+            if (match != null) {
+                val start = match.groupValues[1].toIntOrNull() ?: 0
+                val end = match.groupValues[2].toIntOrNull()?.coerceAtMost(size - 1) ?: (size - 1)
+                if (start in 0..end && end < bytes.size) {
+                    val len = end - start + 1
+                    val hdr = buildString {
+                        append("HTTP/1.1 206 Partial Content\r\n")
+                        appendCorsHeaders()
+                        append("Content-Type: $mime\r\n")
+                        append("Accept-Ranges: bytes\r\n")
+                        append("Content-Range: bytes $start-$end/$size\r\n")
+                        append("Content-Length: $len\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    output.write(hdr.toByteArray(Charsets.US_ASCII))
+                    if (!isHead) {
+                        output.write(bytes, start, len)
+                    }
+                    output.flush()
+                    return
+                }
+            }
+        }
+
+        val hdr = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            appendCorsHeaders()
+            append("Content-Type: $mime\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            append("Cache-Control: public, max-age=3600\r\n")
+            append("Content-Length: ${bytes.size}\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(hdr.toByteArray(Charsets.US_ASCII))
+        if (!isHead) {
+            output.write(bytes)
+        }
+        output.flush()
+    }
+
+    private fun sendJsonError(output: OutputStream, code: Int, message: String) {
+        val body = JSONObject().put("error", message).toString()
+        val reason = if (code == 400) "Bad Request" else if (code == 403) "Forbidden" else if (code == 404) "Not Found" else "Internal Server Error"
+        sendTextResponse(output, code, reason, "application/json; charset=utf-8", body)
+    }
+
+    private fun sendTextResponse(
+        output: OutputStream,
+        code: Int,
+        reason: String,
+        contentType: String,
+        body: String
+    ) {
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
+        val hdr = buildString {
+            append("HTTP/1.1 $code $reason\r\n")
+            appendCorsHeaders()
+            append("Content-Type: $contentType\r\n")
+            append("Content-Length: ${bodyBytes.size}\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(hdr.toByteArray(Charsets.US_ASCII))
+        if (bodyBytes.isNotEmpty()) {
+            output.write(bodyBytes)
+        }
+        output.flush()
+    }
+
+    private fun StringBuilder.appendCorsHeaders() {
+        append("Access-Control-Allow-Origin: *\r\n")
+        append("Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\r\n")
+        append("Access-Control-Allow-Headers: Content-Type, Range\r\n")
+    }
+
+    private fun parseQueryParams(query: String): Map<String, String> {
+        if (query.isEmpty()) return emptyMap()
+        val map = mutableMapOf<String, String>()
+        for (pair in query.split("&")) {
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                val k = URLDecoder.decode(pair.substring(0, eq), "UTF-8")
+                val v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+                map[k] = v
+            }
+        }
+        return map
+    }
+
+    private fun readAsciiLine(input: InputStream): String? {
+        val buf = ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (buf.size() == 0) null else String(buf.toByteArray(), Charsets.US_ASCII)
+            }
+            if (b == '\n'.code) {
+                val arr = buf.toByteArray()
+                val len = if (arr.isNotEmpty() && arr[arr.size - 1] == '\r'.code.toByte()) arr.size - 1 else arr.size
+                return String(arr, 0, len, Charsets.US_ASCII)
+            }
+            buf.write(b)
+        }
+    }
+
+    private fun readExactBytes(input: InputStream, count: Int): ByteArray {
+        val buf = ByteArray(count)
+        var offset = 0
+        while (offset < count) {
+            val read = input.read(buf, offset, count - offset)
+            if (read == -1) break
+            offset += read
+        }
+        return if (offset == count) buf else buf.copyOf(offset)
+    }
+}
