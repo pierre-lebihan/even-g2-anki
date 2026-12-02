@@ -62,18 +62,18 @@ Requires **Node.js 22+** (uses built-in `node:sqlite` in Node 22.5+ / 24+).
 
 | Action | Deck List | Card Front (Question) | Card Back (Answer) | Keyboard / 8BitDo K-mode | Gamepad (`D`/`S`) |
 | --- | --- | --- | --- | --- | --- |
-| **OK / Show / Good** | Open deck | Show answer | Rate **Good** | `Space`, `Enter`, `→`, `A`, `F`, `G` | `A`, `D-Pad →` |
+| **OK / Show / Good** | Open deck | Show answer | Rate **Good** | `Space`, `Enter`, `A`, `G` | `A` |
 | **Again** | — | — | Rate **Again** | `1`, `B`, `J` | `B` |
 | **Hard** | — | — | Rate **Hard** | `2`, `Y`, `I` | `Y` |
 | **Good** | — | Show answer | Rate **Good** | `3` | — |
 | **Easy** | — | — | Rate **Easy** | `4`, `X`, `H` | `X` |
-| **Up / Down** | Move cursor | — | — | `↑` / `↓`, `W` / `S`, `C` / `D` | `D-Pad ↑` / `↓` |
-| **Undo (Previous card)** | — | Previous card | Undo to previous card | `Backspace`, `←`, `Z`, `U`, `L`, `E`, `K` | `L1`, `D-Pad ←` |
+| **Up / Down** | Move cursor | Scroll ↑ / ↓ | Scroll ↑ / ↓ | `↑` / `↓`, `W` / `S`, `C` / `D` | `D-Pad ↑` / `↓` |
+| **Undo (Previous card)** | Sync decks | Previous card | Undo to previous card | `Backspace`, `Z`, `U`, `L`, `K` | `L1` |
 | **Back to Decks** | — | Return to decks | Return to decks | `Esc`, `O`, `N` | `Select`, `Start` |
 | **Suspend Card** | — | Suspend card | Suspend card | `Delete`, `P`, `Q` | `L2` |
 | **Replay Audio** | — | Replay front audio | Replay back audio | `V`, `T` | `R2` |
 
-*(Button `R` / `R1` is intentionally left unbound to prevent accidental taps.)*
+*(Button `R` / `R1` and D-Pad `←` / `→` are intentionally left unbound to prevent accidental taps.)*
 
 All keyboard / `K`-mode bindings can be customized live in the companion UI (*Personnaliser les touches (Mode K)*).
 

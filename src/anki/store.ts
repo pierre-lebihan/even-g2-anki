@@ -27,10 +27,60 @@ function cloneDemoState(): PersistedState {
   };
 }
 
+const G2_LINE_WIDTH = 38;
+const G2_VISIBLE_LINES = 6;
+const G2_SCROLL_STEP = 3;
+
 function truncateText(text: string, maxChars: number): string {
   const clean = text.trim();
   if (clean.length <= maxChars) return clean;
   return `${clean.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+function wrapLines(text: string, maxCols: number): string[] {
+  const out: string[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trimEnd();
+    if (!trimmed.trim()) {
+      if (out.length > 0 && out[out.length - 1] !== '') {
+        out.push('');
+      }
+      continue;
+    }
+    let current = '';
+    for (const word of trimmed.trim().split(/\s+/)) {
+      if (word.length > maxCols) {
+        if (current) {
+          out.push(current);
+          current = '';
+        }
+        for (let i = 0; i < word.length; i += maxCols) {
+          const chunk = word.slice(i, i + maxCols);
+          if (chunk.length === maxCols) {
+            out.push(chunk);
+          } else {
+            current = chunk;
+          }
+        }
+        continue;
+      }
+      if (!current) {
+        current = word;
+      } else if (current.length + 1 + word.length <= maxCols) {
+        current = `${current} ${word}`;
+      } else {
+        out.push(current);
+        current = word;
+      }
+    }
+    if (current) {
+      out.push(current);
+    }
+  }
+  while (out.length > 0 && out[out.length - 1] === '') {
+    out.pop();
+  }
+  return out.length > 0 ? out : [''];
 }
 
 export class AnkiStore {
@@ -40,6 +90,7 @@ export class AnkiStore {
   private screen: Screen = 'decks';
   private activeQueueIds: string[] = [];
   private activeCardIndex = 0;
+  private cardScrollLine = 0;
   private reviewedToday = 0;
   private lastReviewDate = todayKey();
   private undoStack: ReviewSnapshot[] = [];
@@ -203,13 +254,40 @@ export class AnkiStore {
     const due = this.getDueCardsForDeck(deck.id);
     this.activeQueueIds = due.map((c) => c.id);
     this.activeCardIndex = 0;
+    this.cardScrollLine = 0;
     this.screen = this.activeQueueIds.length > 0 ? 'question' : 'done';
     this.emit();
   }
 
   flipCard(): void {
     if (this.screen === 'question') {
+      this.cardScrollLine = 0;
       this.screen = 'answer';
+      this.emit();
+    }
+  }
+
+  private getCurrentCardLines(): string[] {
+    const card = this.getCurrentCard();
+    if (!card) return [];
+    if (this.screen === 'question') {
+      return wrapLines(truncateText(card.front, 2000), G2_LINE_WIDTH);
+    }
+    if (this.screen === 'answer') {
+      const qPreview = truncateText(card.front.replace(/\n+/g, ' / '), 70);
+      const aBody = truncateText(card.back, 2000);
+      return wrapLines(`${qPreview}\n────────────────────\n${aBody}`, G2_LINE_WIDTH);
+    }
+    return [];
+  }
+
+  scrollCard(deltaSteps: number): void {
+    if (this.screen !== 'question' && this.screen !== 'answer') return;
+    const maxOffset = Math.max(0, this.getCurrentCardLines().length - G2_VISIBLE_LINES);
+    if (maxOffset <= 0) return;
+    const next = Math.max(0, Math.min(maxOffset, this.cardScrollLine + deltaSteps * G2_SCROLL_STEP));
+    if (next !== this.cardScrollLine) {
+      this.cardScrollLine = next;
       this.emit();
     }
   }
@@ -254,6 +332,7 @@ export class AnkiStore {
     }
 
     this.activeCardIndex += 1;
+    this.cardScrollLine = 0;
     if (this.activeCardIndex >= this.activeQueueIds.length) {
       this.screen = 'done';
     } else {
@@ -286,6 +365,7 @@ export class AnkiStore {
     );
 
     this.activeCardIndex += 1;
+    this.cardScrollLine = 0;
     if (this.activeCardIndex >= this.activeQueueIds.length) {
       this.screen = 'done';
     } else {
@@ -313,12 +393,14 @@ export class AnkiStore {
     }
 
     this.activeCardIndex = snapshot.previousIndex;
+    this.cardScrollLine = 0;
     this.screen = 'question';
     this.emit();
     return true;
   }
 
   goToDecks(): void {
+    this.cardScrollLine = 0;
     this.screen = 'decks';
     this.emit();
   }
@@ -471,6 +553,7 @@ export class AnkiStore {
     this.cards = this.cards.filter((c) => !c.deckId.startsWith('local-'));
     this.activeQueueIds = [];
     this.activeCardIndex = 0;
+    this.cardScrollLine = 0;
     this.undoStack = [];
     if (this.screen !== 'decks') {
       this.screen = 'decks';
@@ -538,14 +621,30 @@ export class AnkiStore {
       };
     }
 
+    const allLines = this.getCurrentCardLines();
+    const maxOffset = Math.max(0, allLines.length - G2_VISIBLE_LINES);
+    const offset = Math.min(this.cardScrollLine, maxOffset);
+    const visibleBody = allLines.slice(offset, offset + G2_VISIBLE_LINES).join('\n');
+    const scrollHint =
+      maxOffset > 0
+        ? offset > 0 && offset < maxOffset
+          ? ' ▲▼'
+          : offset === 0
+            ? ' ▼'
+            : ' ▲'
+        : '';
+
     if (this.screen === 'question') {
       const audioIcon = card.frontAudio?.length ? ' 🔊' : '';
       const useBitmap = needsBitmapRender(card.front, card.isItalic);
       return {
         screen: 'question',
-        header: `${deckTitle}  •  ${remainingText}  •  Recto${audioIcon}`,
-        body: truncateText(card.front, 280),
-        footer: '[A] Réponse  [L] Préc.  [−] Paquets',
+        header: `${deckTitle}  •  ${remainingText}  •  Recto${scrollHint}${audioIcon}`,
+        body: visibleBody,
+        footer:
+          maxOffset > 0
+            ? '[↑/↓] Défiler  [A] Réponse  [L] Préc.'
+            : '[A] Réponse  [L] Préc.  [−] Paquets',
         useBitmap,
         bitmapText: useBitmap ? truncateText(card.front, 120) : undefined,
         bitmapItalic: Boolean(card.isItalic),
@@ -553,8 +652,6 @@ export class AnkiStore {
     }
 
     // Answer screen
-    const qPreview = truncateText(card.front.replace(/\n+/g, ' / '), 70);
-    const aBody = truncateText(card.back, 190);
     const tAgain = formatNextInterval(card, 'again', now);
     const tHard = formatNextInterval(card, 'hard', now);
     const tGood = formatNextInterval(card, 'good', now);
@@ -568,8 +665,8 @@ export class AnkiStore {
 
     return {
       screen: 'answer',
-      header: `${deckTitle}  •  ${remainingText}  •  Verso${audioIcon}`,
-      body: `${qPreview}\n────────────────────\n${aBody}`,
+      header: `${deckTitle}  •  ${remainingText}  •  Verso${scrollHint}${audioIcon}`,
+      body: visibleBody,
       footer: `[B] ${tAgain}  [Y] ${tHard}  [A] ${tGood}  [X] ${tEasy}`,
       useBitmap,
       bitmapText: useBitmap ? combinedBitmap : undefined,

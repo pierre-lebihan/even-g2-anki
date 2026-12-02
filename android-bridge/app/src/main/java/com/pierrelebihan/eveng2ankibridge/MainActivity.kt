@@ -101,6 +101,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshUi()
+        window.decorView.postDelayed({ refreshUi() }, 1000)
     }
 
     private fun hasAnkiPermission(): Boolean {

@@ -2,7 +2,10 @@ package com.pierrelebihan.eveng2ankibridge
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import java.util.concurrent.atomic.AtomicBoolean
@@ -12,13 +15,35 @@ class AnkiControllerService : AccessibilityService() {
     companion object {
         val isConnected = AtomicBoolean(false)
 
+        fun ensureBridgeRunning(context: Context) {
+            if (AnkiBridgeService.isRunning.get()) return
+            val granted =
+                context.checkSelfPermission("com.ichi2.anki.permission.READ_WRITE_DATABASE") ==
+                    PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+            try {
+                val intent = Intent(context, AnkiBridgeService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        private val IGNORED_DPAD_KEYS = setOf(
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_E,
+            KeyEvent.KEYCODE_F,
+        )
+
         private val KEY_MAP: Map<Int, Pair<String, String>> = mapOf(
             // Primary / OK / Show / Good
             KeyEvent.KEYCODE_SPACE to ("primary" to "Espace"),
             KeyEvent.KEYCODE_ENTER to ("primary" to "Entrée"),
-            KeyEvent.KEYCODE_DPAD_RIGHT to ("primary" to "→"),
             KeyEvent.KEYCODE_A to ("primary" to "A"),
-            KeyEvent.KEYCODE_F to ("primary" to "F"),
             KeyEvent.KEYCODE_G to ("primary" to "G"),
             KeyEvent.KEYCODE_BUTTON_A to ("primary" to "A (Gamepad)"),
             // Again
@@ -47,11 +72,9 @@ class AnkiControllerService : AccessibilityService() {
             KeyEvent.KEYCODE_D to ("down" to "D"),
             // Undo / Previous card (L)
             KeyEvent.KEYCODE_DEL to ("undo" to "Retour"),
-            KeyEvent.KEYCODE_DPAD_LEFT to ("undo" to "←"),
             KeyEvent.KEYCODE_Z to ("undo" to "Z"),
             KeyEvent.KEYCODE_U to ("undo" to "U"),
             KeyEvent.KEYCODE_L to ("undo" to "L"),
-            KeyEvent.KEYCODE_E to ("undo" to "E"),
             KeyEvent.KEYCODE_K to ("undo" to "K"),
             KeyEvent.KEYCODE_BUTTON_L1 to ("undo" to "L1"),
             // Back to decks (-)
@@ -79,6 +102,7 @@ class AnkiControllerService : AccessibilityService() {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             serviceInfo = info
         }
+        ensureBridgeRunning(this)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -95,6 +119,9 @@ class AnkiControllerService : AccessibilityService() {
         if (!AnkiBridgeService.isInputClientActive()) {
             return false
         }
+        if (event.keyCode in IGNORED_DPAD_KEYS) {
+            return true
+        }
         val mapped = KEY_MAP[event.keyCode] ?: return false
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             AnkiBridgeService.pushControllerAction(mapped.first, mapped.second)
@@ -103,7 +130,9 @@ class AnkiControllerService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Not needed; we only filter hardware controller key events.
+        if (event?.packageName?.toString() == "com.even.sg" && !AnkiBridgeService.isRunning.get()) {
+            ensureBridgeRunning(this)
+        }
     }
 
     override fun onInterrupt() {

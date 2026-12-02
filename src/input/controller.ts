@@ -1,16 +1,16 @@
 import type { ControllerAction, KeyBindings } from '../types';
 
-const KEYBINDINGS_STORAGE_KEY = 'even-g2-anki:keybindings:v4';
+const KEYBINDINGS_STORAGE_KEY = 'even-g2-anki:keybindings:v5';
 
 export const DEFAULT_KEY_BINDINGS: KeyBindings = {
-  primary: ['Space', 'Enter', 'ArrowRight', 'KeyA', 'KeyF', 'KeyG'],
+  primary: ['Space', 'Enter', 'KeyA', 'KeyG'],
   again: ['Digit1', 'KeyB', 'KeyJ'],
   hard: ['Digit2', 'KeyY', 'KeyI'],
   good: ['Digit3'],
   easy: ['Digit4', 'KeyX', 'KeyH'],
   up: ['ArrowUp', 'KeyW', 'KeyC'],
   down: ['ArrowDown', 'KeyS', 'KeyD'],
-  undo: ['Backspace', 'ArrowLeft', 'KeyZ', 'KeyU', 'KeyL', 'KeyE', 'KeyK'],
+  undo: ['Backspace', 'KeyZ', 'KeyU', 'KeyL', 'KeyK'],
   decks: ['Escape', 'KeyO', 'KeyN'],
   suspend: ['Delete', 'KeyP', 'KeyQ'],
   replayAudio: ['KeyV', 'KeyT'],
@@ -22,9 +22,9 @@ export const ACTION_LABELS: Record<ControllerAction, string> = {
   hard: 'Difficile (Y / 2)',
   good: 'Bien (3)',
   easy: 'Facile (X / 4)',
-  up: 'Monter (↑)',
-  down: 'Descendre (↓)',
-  undo: 'Carte précédente / Annuler (L / ←)',
+  up: 'Monter / Défiler ↑',
+  down: 'Descendre / Défiler ↓',
+  undo: 'Carte précédente / Annuler (L)',
   decks: 'Retour aux paquets (− / Start)',
   suspend: 'Suspendre la carte (L2 / Suppr)',
   replayAudio: 'Rejouer le son (R2 / V)',
@@ -57,8 +57,6 @@ const GAMEPAD_BUTTON_MAP: Array<[number, ControllerAction, string]> = [
   [9, 'decks', 'Start'],
   [12, 'up', 'D-Pad ↑'],
   [13, 'down', 'D-Pad ↓'],
-  [14, 'undo', 'D-Pad ←'],
-  [15, 'primary', 'D-Pad →'],
 ];
 
 function cloneDefaultBindings(): KeyBindings {
@@ -99,8 +97,6 @@ export class InputController {
   private prevGamepadButtons = new Map<number, boolean[]>();
   private prevAxisUp = false;
   private prevAxisDown = false;
-  private prevAxisLeft = false;
-  private prevAxisRight = false;
   private rafId: number | null = null;
 
   private actionListeners = new Set<(event: InputEvent) => void>();
@@ -338,22 +334,15 @@ export class InputController {
           }
         }
 
-        const axX = pad.axes[0] ?? 0;
         const axY = pad.axes[1] ?? 0;
         const upNow = axY < -0.65;
         const downNow = axY > 0.65;
-        const leftNow = axX < -0.65;
-        const rightNow = axX > 0.65;
 
         if (upNow && !this.prevAxisUp) this.dispatch({ action: 'up', source: 'gamepad', detail: 'Axe ↑' });
         if (downNow && !this.prevAxisDown) this.dispatch({ action: 'down', source: 'gamepad', detail: 'Axe ↓' });
-        if (leftNow && !this.prevAxisLeft) this.dispatch({ action: 'undo', source: 'gamepad', detail: 'Axe ←' });
-        if (rightNow && !this.prevAxisRight) this.dispatch({ action: 'primary', source: 'gamepad', detail: 'Axe →' });
 
         this.prevAxisUp = upNow;
         this.prevAxisDown = downNow;
-        this.prevAxisLeft = leftNow;
-        this.prevAxisRight = rightNow;
         this.prevGamepadButtons.set(pad.index, current);
       }
 

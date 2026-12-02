@@ -224,7 +224,11 @@ function handleAction(event: InputEvent): void {
   }
 
   if (screen === 'question') {
-    if (action === 'primary' || action === 'good') {
+    if (action === 'up') {
+      store.scrollCard(-1);
+    } else if (action === 'down') {
+      store.scrollCard(1);
+    } else if (action === 'primary' || action === 'good') {
       store.flipCard();
     } else if (action === 'undo') {
       store.undoLastReview();
@@ -235,7 +239,11 @@ function handleAction(event: InputEvent): void {
   }
 
   if (screen === 'answer') {
-    if (action === 'again') handleRating('again');
+    if (action === 'up') {
+      store.scrollCard(-1);
+    } else if (action === 'down') {
+      store.scrollCard(1);
+    } else if (action === 'again') handleRating('again');
     else if (action === 'hard') handleRating('hard');
     else if (action === 'good' || action === 'primary') handleRating('good');
     else if (action === 'easy') handleRating('easy');
