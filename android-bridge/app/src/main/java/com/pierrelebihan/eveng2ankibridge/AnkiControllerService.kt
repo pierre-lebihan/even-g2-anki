@@ -1,0 +1,112 @@
+package com.pierrelebihan.eveng2ankibridge
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.Intent
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
+import java.util.concurrent.atomic.AtomicBoolean
+
+class AnkiControllerService : AccessibilityService() {
+
+    companion object {
+        val isConnected = AtomicBoolean(false)
+
+        private val KEY_MAP: Map<Int, Pair<String, String>> = mapOf(
+            // Primary / OK / Show / Good
+            KeyEvent.KEYCODE_SPACE to ("primary" to "Espace"),
+            KeyEvent.KEYCODE_ENTER to ("primary" to "Entrée"),
+            KeyEvent.KEYCODE_DPAD_RIGHT to ("primary" to "→"),
+            KeyEvent.KEYCODE_A to ("primary" to "A"),
+            KeyEvent.KEYCODE_F to ("primary" to "F"),
+            KeyEvent.KEYCODE_G to ("primary" to "G"),
+            KeyEvent.KEYCODE_BUTTON_A to ("primary" to "A (Gamepad)"),
+            // Again
+            KeyEvent.KEYCODE_1 to ("again" to "1"),
+            KeyEvent.KEYCODE_B to ("again" to "B"),
+            KeyEvent.KEYCODE_J to ("again" to "J"),
+            KeyEvent.KEYCODE_BUTTON_B to ("again" to "B (Gamepad)"),
+            // Hard
+            KeyEvent.KEYCODE_2 to ("hard" to "2"),
+            KeyEvent.KEYCODE_Y to ("hard" to "Y"),
+            KeyEvent.KEYCODE_I to ("hard" to "I"),
+            KeyEvent.KEYCODE_BUTTON_Y to ("hard" to "Y (Gamepad)"),
+            // Good
+            KeyEvent.KEYCODE_3 to ("good" to "3"),
+            // Easy
+            KeyEvent.KEYCODE_4 to ("easy" to "4"),
+            KeyEvent.KEYCODE_X to ("easy" to "X"),
+            KeyEvent.KEYCODE_H to ("easy" to "H"),
+            KeyEvent.KEYCODE_BUTTON_X to ("easy" to "X (Gamepad)"),
+            // Up / Down
+            KeyEvent.KEYCODE_DPAD_UP to ("up" to "↑"),
+            KeyEvent.KEYCODE_W to ("up" to "W"),
+            KeyEvent.KEYCODE_C to ("up" to "C"),
+            KeyEvent.KEYCODE_DPAD_DOWN to ("down" to "↓"),
+            KeyEvent.KEYCODE_S to ("down" to "S"),
+            KeyEvent.KEYCODE_D to ("down" to "D"),
+            // Undo / Previous card (L)
+            KeyEvent.KEYCODE_DEL to ("undo" to "Retour"),
+            KeyEvent.KEYCODE_DPAD_LEFT to ("undo" to "←"),
+            KeyEvent.KEYCODE_Z to ("undo" to "Z"),
+            KeyEvent.KEYCODE_U to ("undo" to "U"),
+            KeyEvent.KEYCODE_L to ("undo" to "L"),
+            KeyEvent.KEYCODE_E to ("undo" to "E"),
+            KeyEvent.KEYCODE_K to ("undo" to "K"),
+            KeyEvent.KEYCODE_BUTTON_L1 to ("undo" to "L1"),
+            // Back to decks (-)
+            KeyEvent.KEYCODE_ESCAPE to ("decks" to "Échap"),
+            KeyEvent.KEYCODE_O to ("decks" to "O"),
+            KeyEvent.KEYCODE_N to ("decks" to "N"),
+            KeyEvent.KEYCODE_BUTTON_SELECT to ("decks" to "Select"),
+            KeyEvent.KEYCODE_BUTTON_START to ("decks" to "Start"),
+            // Suspend (L2)
+            KeyEvent.KEYCODE_FORWARD_DEL to ("suspend" to "Suppr"),
+            KeyEvent.KEYCODE_P to ("suspend" to "P"),
+            KeyEvent.KEYCODE_Q to ("suspend" to "Q"),
+            KeyEvent.KEYCODE_BUTTON_L2 to ("suspend" to "L2"),
+            // Replay audio (R2)
+            KeyEvent.KEYCODE_V to ("replayAudio" to "V"),
+            KeyEvent.KEYCODE_T to ("replayAudio" to "T"),
+            KeyEvent.KEYCODE_BUTTON_R2 to ("replayAudio" to "R2"),
+        )
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        isConnected.set(true)
+        serviceInfo?.let { info ->
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+            serviceInfo = info
+        }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        isConnected.set(false)
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        isConnected.set(false)
+        super.onDestroy()
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (!AnkiBridgeService.isInputClientActive()) {
+            return false
+        }
+        val mapped = KEY_MAP[event.keyCode] ?: return false
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            AnkiBridgeService.pushControllerAction(mapped.first, mapped.second)
+        }
+        return true
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Not needed; we only filter hardware controller key events.
+    }
+
+    override fun onInterrupt() {
+        // Nothing to clean up.
+    }
+}

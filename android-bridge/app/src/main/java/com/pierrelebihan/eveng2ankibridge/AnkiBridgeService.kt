@@ -45,6 +45,29 @@ class AnkiBridgeService : Service() {
 
         val isRunning = AtomicBoolean(false)
 
+        data class ControllerInputEvent(val seq: Long, val action: String, val detail: String)
+
+        private val inputLock = Object()
+        private val inputQueue = mutableListOf<ControllerInputEvent>()
+        private var nextInputSeq = 1L
+
+        @Volatile
+        private var lastInputPollMs = 0L
+
+        fun isInputClientActive(): Boolean {
+            return isRunning.get() && (System.currentTimeMillis() - lastInputPollMs) < 15_000L
+        }
+
+        fun pushControllerAction(action: String, detail: String) {
+            synchronized(inputLock) {
+                inputQueue.add(ControllerInputEvent(nextInputSeq++, action, detail))
+                if (inputQueue.size > 64) {
+                    inputQueue.removeAt(0)
+                }
+                inputLock.notifyAll()
+            }
+        }
+
         private val DECKS_URI: Uri = Uri.parse("content://com.ichi2.anki.flashcards/decks")
         private val SCHEDULE_URI: Uri = Uri.parse("content://com.ichi2.anki.flashcards/schedule")
         private val SOUND_REGEX = Regex("""\[sound:([^\]]+)]""", RegexOption.IGNORE_CASE)
@@ -65,7 +88,7 @@ class AnkiBridgeService : Service() {
 
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
-    private val pool: ExecutorService = Executors.newFixedThreadPool(8)
+    private val pool: ExecutorService = Executors.newFixedThreadPool(12)
     private var mediaPlayer: MediaPlayer? = null
     private val mediaLock = Any()
 
@@ -86,6 +109,9 @@ class AnkiBridgeService : Service() {
 
     override fun onDestroy() {
         isRunning.set(false)
+        synchronized(inputLock) {
+            inputLock.notifyAll()
+        }
         stopNativeMedia()
         try {
             serverSocket?.close()
@@ -161,7 +187,7 @@ class AnkiBridgeService : Service() {
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
-            s.soTimeout = 10_000
+            s.soTimeout = 20_000
             val input = BufferedInputStream(s.getInputStream())
             val output = s.getOutputStream()
 
@@ -269,6 +295,14 @@ class AnkiBridgeService : Service() {
                         sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", JSONObject().put("ok", true).toString())
                     }
 
+                    (method == "GET" || method == "HEAD") && path == "/api/local-anki/input" -> {
+                        val params = parseQueryParams(query)
+                        val since = params["since"]?.toLongOrNull() ?: -1L
+                        val waitMs = (params["wait"]?.toLongOrNull() ?: 10_000L).coerceIn(0L, 15_000L)
+                        val json = pollInputEventsJson(since, if (method == "HEAD") 0L else waitMs)
+                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", if (method == "HEAD") "" else json)
+                    }
+
                     (method == "GET" || method == "HEAD") && path.startsWith("/api/local-anki/media/") -> {
                         val encodedName = path.removePrefix("/api/local-anki/media/")
                         val filename = File(URLDecoder.decode(encodedName, "UTF-8")).name
@@ -288,6 +322,58 @@ class AnkiBridgeService : Service() {
             } catch (e: Exception) {
                 sendJsonError(output, 500, e.message ?: "Erreur interne")
             }
+        }
+    }
+
+    private fun pollInputEventsJson(since: Long, waitMs: Long): String {
+        lastInputPollMs = System.currentTimeMillis()
+        synchronized(inputLock) {
+            if (since < 0L) {
+                return JSONObject()
+                    .put("seq", nextInputSeq - 1L)
+                    .put("accessibilityEnabled", AnkiControllerService.isConnected.get())
+                    .put("events", JSONArray())
+                    .toString()
+            }
+
+            if (waitMs > 0L && inputQueue.none { it.seq > since } && isRunning.get()) {
+                val deadline = System.currentTimeMillis() + waitMs
+                while (isRunning.get() && inputQueue.none { it.seq > since }) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0L) break
+                    try {
+                        inputLock.wait(remaining)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }
+
+            lastInputPollMs = System.currentTimeMillis()
+            val eventsArr = JSONArray()
+            var latestSeq = since
+            for (ev in inputQueue) {
+                if (ev.seq > since) {
+                    eventsArr.put(
+                        JSONObject()
+                            .put("seq", ev.seq)
+                            .put("action", ev.action)
+                            .put("detail", ev.detail)
+                    )
+                    if (ev.seq > latestSeq) {
+                        latestSeq = ev.seq
+                    }
+                }
+            }
+            if (latestSeq < nextInputSeq - 1L && eventsArr.length() == 0) {
+                latestSeq = maxOf(since, nextInputSeq - 1L)
+            }
+
+            return JSONObject()
+                .put("seq", latestSeq)
+                .put("accessibilityEnabled", AnkiControllerService.isConnected.get())
+                .put("events", eventsArr)
+                .toString()
         }
     }
 

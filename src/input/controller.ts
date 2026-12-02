@@ -30,7 +30,7 @@ export const ACTION_LABELS: Record<ControllerAction, string> = {
   replayAudio: 'Rejouer le son (R2 / V)',
 };
 
-export type InputSource = 'keyboard' | 'gamepad' | 'virtual' | 'glasses';
+export type InputSource = 'keyboard' | 'gamepad' | 'virtual' | 'glasses' | 'native';
 
 export interface InputEvent {
   action: ControllerAction;
@@ -203,6 +203,10 @@ export class InputController {
 
   triggerFromGlasses(action: ControllerAction, detail?: string): void {
     this.dispatch({ action, source: 'glasses', detail });
+  }
+
+  triggerNative(action: ControllerAction, detail?: string): void {
+    this.dispatch({ action, source: 'native', detail });
   }
 
   private dispatch(event: InputEvent): void {

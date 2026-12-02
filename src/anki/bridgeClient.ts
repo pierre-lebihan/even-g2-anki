@@ -1,4 +1,4 @@
-import type { Card, Deck, Rating } from '../types';
+import type { Card, ControllerAction, Deck, Rating } from '../types';
 
 const ANDROID_BRIDGE_BASE = 'http://127.0.0.1:8765';
 
@@ -192,4 +192,65 @@ export function sendDebugLog(message: string): void {
   } catch {
     // Ignore telemetry failures
   }
+}
+
+export function startNativeControllerLoop(
+  onEvent: (action: ControllerAction, detail: string) => void,
+  onStatus?: (enabled: boolean) => void,
+): () => void {
+  let stopped = false;
+  let activeAbort: AbortController | null = null;
+  let since = -1;
+
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => {
+      window.setTimeout(resolve, ms);
+    });
+
+  const loop = async () => {
+    while (!stopped) {
+      activeAbort = new AbortController();
+      const timeoutId = window.setTimeout(() => activeAbort?.abort(), 14_000);
+      try {
+        const waitMs = since < 0 ? 0 : 10_000;
+        const res = await fetch(
+          `${ANDROID_BRIDGE_BASE}/api/local-anki/input?since=${since}&wait=${waitMs}`,
+          { method: 'GET', signal: activeAbort.signal },
+        );
+        window.clearTimeout(timeoutId);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          seq?: number;
+          accessibilityEnabled?: boolean;
+          events?: Array<{ seq?: number; action?: ControllerAction; detail?: string }>;
+        };
+        if (typeof data.accessibilityEnabled === 'boolean') {
+          onStatus?.(data.accessibilityEnabled);
+        }
+        if (typeof data.seq === 'number') {
+          since = data.seq;
+        }
+        if (Array.isArray(data.events)) {
+          for (const ev of data.events) {
+            if (ev.action) {
+              onEvent(ev.action, ev.detail ?? 'Manette');
+            }
+          }
+        }
+      } catch {
+        window.clearTimeout(timeoutId);
+        if (stopped) break;
+        await sleep(4000);
+      }
+    }
+  };
+
+  void loop();
+
+  return () => {
+    stopped = true;
+    activeAbort?.abort();
+  };
 }

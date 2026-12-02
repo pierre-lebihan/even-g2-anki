@@ -32,5 +32,18 @@
             android:name=".AnkiBridgeService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".AnkiControllerService"
+            android:exported="false"
+            android:label="Even G2 Anki (Manette 8BitDo)"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/anki_controller_accessibility" />
+        </service>
     </application>
 </manifest>

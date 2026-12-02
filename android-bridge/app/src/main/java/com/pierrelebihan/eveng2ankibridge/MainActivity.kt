@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,6 +30,7 @@ class MainActivity : Activity() {
     private lateinit var permButton: Button
     private lateinit var serviceButton: Button
     private lateinit var mediaButton: Button
+    private lateinit var controllerButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,12 +75,19 @@ class MainActivity : Activity() {
             setOnClickListener { pickMediaFolder() }
         }
 
+        controllerButton = Button(this).apply {
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+
         layout.addView(title)
         layout.addView(subtitle)
         layout.addView(statusText)
         layout.addView(permButton)
         layout.addView(serviceButton)
         layout.addView(mediaButton)
+        layout.addView(controllerButton)
         root.addView(layout)
         setContentView(root)
 
@@ -191,6 +200,7 @@ class MainActivity : Activity() {
         val liveAnkiMediaDir = File(Environment.getExternalStorageDirectory(), "AnkiDroid/collection.media")
         val hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
         val liveDirReady = hasAllFiles && liveAnkiMediaDir.exists() && liveAnkiMediaDir.canRead()
+        val controllerActive = AnkiControllerService.isConnected.get()
 
         statusText.text = buildString {
             appendLine("Permission AnkiDroid : ${if (ankiOk) "OK" else "À autoriser"}")
@@ -201,7 +211,8 @@ class MainActivity : Activity() {
                 localCount > 0 -> "$localCount fichiers locaux prêts ✓"
                 else -> "Appuyer sur (3) pour connecter le dossier"
             }
-            append("Audio hors-ligne : $audioLabel")
+            appendLine("Audio hors-ligne : $audioLabel")
+            append("Manette sans contact : ${if (controllerActive) "ACTIVE ✓" else "À activer (bouton 4)"}")
         }
 
         permButton.isEnabled = !ankiOk
@@ -211,6 +222,11 @@ class MainActivity : Activity() {
             "3. Dossier /AnkiDroid connecté ✓"
         } else {
             "3. Connecter le dossier AnkiDroid (audio auto)"
+        }
+        controllerButton.text = if (controllerActive) {
+            "4. Manette sans contact active ✓"
+        } else {
+            "4. Activer manette sans toucher l'écran"
         }
     }
 }

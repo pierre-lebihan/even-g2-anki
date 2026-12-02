@@ -176,12 +176,14 @@ export class G2Bridge {
       this.bridge = bridge;
 
       this.unsubscribeHub = bridge.onEvenHubEvent((event) => {
-        const eventType =
+        const hasEventPayload = Boolean(event.textEvent || event.listEvent || event.sysEvent);
+        const rawEventType =
           event.textEvent?.eventType ??
           event.listEvent?.eventType ??
           event.sysEvent?.eventType;
 
-        if (eventType === undefined) return;
+        if (!hasEventPayload) return;
+        const eventType = rawEventType ?? OsEventTypeList.CLICK_EVENT;
 
         let action: ControllerAction | null = null;
         let label = 'G2';

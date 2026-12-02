@@ -5,6 +5,7 @@ import {
   pushAnswer,
   pushSuspend,
   sendDebugLog,
+  startNativeControllerLoop,
   syncDecks,
 } from './anki/bridgeClient';
 import { formatNextInterval } from './anki/sm2';
@@ -218,6 +219,7 @@ function handleAction(event: InputEvent): void {
     if (action === 'up') store.moveDeckCursor(-1);
     else if (action === 'down') store.moveDeckCursor(1);
     else if (action === 'primary') void openSelectedDeck();
+    else if (action === 'undo') void runSync(true);
     return;
   }
 
@@ -355,6 +357,8 @@ function renderUI(): void {
   void g2.render(payload);
 }
 
+let nativeControllerActive = false;
+
 function renderKeymap(state: ControllerState): void {
   keymapListEl.innerHTML = '';
 
@@ -391,6 +395,10 @@ function renderKeymap(state: ControllerState): void {
     padStatusPill.textContent = `8BitDo : ${state.gamepadName.slice(0, 20)}`;
     padStatusPill.className = 'pill pill-ok';
     controllerModeBadge.textContent = 'Gamepad actif';
+  } else if (nativeControllerActive) {
+    padStatusPill.textContent = '8BitDo : Sans contact actif ✓';
+    padStatusPill.className = 'pill pill-ok';
+    controllerModeBadge.textContent = 'Pont Android ✓';
   } else {
     padStatusPill.textContent = '8BitDo : Mode K (clavier) / Gamepad';
     padStatusPill.className = 'pill pill-neutral';
@@ -515,6 +523,17 @@ audioPlayer.onStatusChange((info) => {
 
 // Boot
 controller.start();
+startNativeControllerLoop(
+  (action, detail) => {
+    controller.triggerNative(action, detail);
+  },
+  (enabled) => {
+    if (nativeControllerActive !== enabled) {
+      nativeControllerActive = enabled;
+      renderKeymap(controller.getState());
+    }
+  },
+);
 renderUI();
 void g2.init(store.getG2ViewPayload()).then(() => {
   controller.focusDocument();
