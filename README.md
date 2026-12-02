@@ -81,24 +81,33 @@ All keyboard / `K`-mode bindings can be customized live in the companion UI (*Pe
 
 ## Offline / Park Mode with Android Bridge (`android-bridge/`)
 
-The web app automatically tries `http://127.0.0.1:8765` (the Android AnkiDroid Bridge) first, then falls back to the Mac Vite dev server (`/api/local-anki`).
+The Android Bridge APK (`Even G2 Anki Bridge`) bundles the built Even G2 web app (`dist/`) directly inside `android-bridge/app/src/main/assets/web/` and serves **both** the Even Hub web interface and the AnkiDroid API + offline audio on `http://127.0.0.1:8765` — so your phone works 100% standalone at the park with no Mac or Wi-Fi required.
 
 ### Build & Install the Android Bridge APK
 
-1. Build the APK (requires JDK 17, Gradle, Android SDK 35):
+1. Build the web app and copy it into the Android assets:
+   ```bash
+   npm run build
+   rm -rf android-bridge/app/src/main/assets/web && mkdir -p android-bridge/app/src/main/assets/web && cp -R dist/. android-bridge/app/src/main/assets/web/
+   ```
+2. Build the APK (requires JDK 17, Gradle, Android SDK 35):
    ```bash
    gradle -p android-bridge assembleDebug
    ```
    Output: `android-bridge/app/build/outputs/apk/debug/app-debug.apk`.
-2. Install on your Android phone (with **AnkiDroid** already installed):
+3. Install on your Android phone (with **AnkiDroid** already installed):
    ```bash
    adb install -r android-bridge/app/build/outputs/apk/debug/app-debug.apk
    ```
-3. Open **Even G2 Anki Bridge** on the phone:
+4. Open **Even G2 Anki Bridge** on the phone:
    - Tap **1. Autoriser l'accès à AnkiDroid**
    - Verify **2. Serveur HTTP 127.0.0.1:8765 : ACTIF**
-   - *(Automatic live audio)* Tap **3. Connecter le dossier AnkiDroid (audio auto)** — the picker opens directly on `/AnkiDroid` (use the official AnkiDroid GitHub "full" release if you store your collection in `/AnkiDroid` outside `Android/data/` so Android lets you grant persistent folder access in one tap).
-4. Package & sideload the `.ehpk` into Even Hub beta (`npm run build && npx evenhub pack app.json ./dist -o even-g2-anki.ehpk`) to run 100% offline anywhere without a computer.
+   - *(Automatic live audio)* Use **AnkiDroid `full`** (GitHub release) with `/AnkiDroid/collection.media` and grant All Files Access / folder access once if prompted.
+5. Generate the standalone offline QR code and scan it in **Even Realities → Even Hub → Developer Center**:
+   ```bash
+   npx evenhub qr --url http://127.0.0.1:8765
+   ```
+   *(Alternatively, you can also package and sideload `.ehpk`: `npm run build && npx evenhub pack app.json ./dist -o even-g2-anki.ehpk`.)*
 
 ---
 

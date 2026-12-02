@@ -47,7 +47,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Pont HTTP local (http://127.0.0.1:8765) vers AnkiDroid pour vos révisions hors-ligne sur Even G2."
+            text = "Serveur local tout-en-un (http://127.0.0.1:8765) : interface Even G2 + AnkiDroid + audio hors-ligne."
             textSize = 14f
             setTextColor(Color.LTGRAY)
             setPadding(0, 12, 0, 24)

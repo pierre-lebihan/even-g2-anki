@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Even G2 Anki</title>
+    <script type="module" crossorigin src="/assets/index-CKUTcHAN.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BIPMHP4b.css">
+  </head>
+  <body>
+    <div id="app" class="app-shell" tabindex="-1">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <div>
+            <h1>Even G2 Anki</h1>
+            <p class="subtitle">Anki sur lunettes Even G2 • 8BitDo Micro</p>
+          </div>
+        </div>
+        <div class="status-pills">
+          <span id="g2-status-pill" class="pill pill-warn">G2 : Connexion…</span>
+          <span id="pad-status-pill" class="pill pill-neutral">8BitDo : En attente</span>
+          <span id="session-pill" class="pill pill-accent">0 révisée</span>
+          <button id="btn-audio-toggle" class="btn btn-ghost btn-sm" type="button">🔊 Son : ON</button>
+        </div>
+      </header>
+
+      <main class="main-grid">
+        <section class="panel hud-panel">
+          <div class="panel-header">
+            <h2>Aperçu lunettes Even G2 (576 × 288 px)</h2>
+            <div class="header-actions">
+              <span id="last-input-badge" class="badge-muted">Aucune entrée</span>
+              <button id="btn-test-beep" class="btn btn-ghost btn-sm" type="button" title="Tester la sortie audio">
+                Test son
+              </button>
+            </div>
+          </div>
+
+          <div class="g2-viewport-wrap">
+            <div class="g2-screen" role="region" aria-label="Aperçu écran Even G2">
+              <div id="hud-header" class="hud-header">EVEN G2 ANKI</div>
+              <div id="hud-body" class="hud-body">Chargement…</div>
+              <div id="hud-footer" class="hud-footer"></div>
+            </div>
+          </div>
+
+          <div class="quick-actions" id="quick-rating-bar"></div>
+
+          <div class="control-strip">
+            <button id="btn-undo" class="btn btn-ghost btn-sm" type="button" disabled>
+              ↩ Précédente [L]
+            </button>
+            <button id="btn-suspend" class="btn btn-ghost btn-sm" type="button" disabled>
+              ⏸ Suspendre [L2]
+            </button>
+            <button id="btn-decks-quick" class="btn btn-ghost btn-sm" type="button">
+              ☰ Paquets [−]
+            </button>
+            <button id="btn-replay-audio" class="btn btn-ghost btn-sm" type="button" disabled>
+              🔊 Rejouer [R2]
+            </button>
+          </div>
+        </section>
+
+        <aside class="side-column">
+          <section class="panel">
+            <div class="panel-header">
+              <h2>Synchronisation Anki</h2>
+              <button id="btn-sync" class="btn btn-primary btn-sm" type="button">Synchroniser</button>
+            </div>
+            <p id="sync-feedback" class="hint-text">Détection de la source Anki…</p>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2>Manette 8BitDo Micro</h2>
+              <span id="controller-mode-badge" class="badge-muted">Mode K / D</span>
+            </div>
+            <p id="controller-summary" class="hint-text">
+              A = OK / Bien · B = Revoir · Y = Difficile · X = Facile · L = Précédente · − = Paquets · R = inactif
+            </p>
+            <details class="keymap-details">
+              <summary>Personnaliser les touches (Mode K)</summary>
+              <div class="keymap-actions-top">
+                <button id="btn-reset-keys" class="btn btn-ghost btn-sm" type="button">
+                  Réinitialiser les touches
+                </button>
+              </div>
+              <div id="keymap-list" class="keymap-list"></div>
+            </details>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+  </body>
+</html>

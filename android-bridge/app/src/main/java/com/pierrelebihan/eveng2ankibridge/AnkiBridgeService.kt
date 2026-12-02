@@ -21,6 +21,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -262,6 +263,10 @@ class AnkiBridgeService : Service() {
                         val encodedName = path.removePrefix("/api/local-anki/media/")
                         val filename = File(URLDecoder.decode(encodedName, "UTF-8")).name
                         serveMedia(output, filename, method == "HEAD", headers["range"])
+                    }
+
+                    (method == "GET" || method == "HEAD") && !path.startsWith("/api/") -> {
+                        serveWebAsset(output, path, method == "HEAD")
                     }
 
                     else -> {
@@ -764,6 +769,64 @@ class AnkiBridgeService : Service() {
         }
 
         sendTextResponse(output, 404, "Not Found", "text/plain", "Media not found")
+    }
+
+    private fun serveWebAsset(output: OutputStream, rawPath: String, isHead: Boolean) {
+        val trimmed = rawPath.trimStart('/')
+        var cleanPath = if (trimmed.isEmpty()) "index.html" else trimmed
+        if (cleanPath.contains("..")) {
+            sendJsonError(output, 403, "Chemin interdit")
+            return
+        }
+
+        var assetStream: InputStream? = try {
+            assets.open("web/$cleanPath")
+        } catch (_: IOException) {
+            null
+        }
+
+        if (assetStream == null && !cleanPath.contains('.')) {
+            cleanPath = "index.html"
+            assetStream = try {
+                assets.open("web/$cleanPath")
+            } catch (_: IOException) {
+                null
+            }
+        }
+
+        if (assetStream == null) {
+            sendTextResponse(output, 404, "Not Found", "text/plain", "Not found")
+            return
+        }
+
+        val bytes = assetStream.use { it.readBytes() }
+        val lower = cleanPath.lowercase(Locale.US)
+        val mime = when {
+            lower.endsWith(".html") -> "text/html; charset=utf-8"
+            lower.endsWith(".js") || lower.endsWith(".mjs") -> "application/javascript; charset=utf-8"
+            lower.endsWith(".css") -> "text/css; charset=utf-8"
+            lower.endsWith(".json") -> "application/json; charset=utf-8"
+            lower.endsWith(".svg") -> "image/svg+xml"
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".ico") -> "image/x-icon"
+            lower.endsWith(".woff2") -> "font/woff2"
+            else -> "application/octet-stream"
+        }
+        val cacheControl = if (lower.endsWith(".html")) "no-cache" else "public, max-age=3600"
+
+        val hdr = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            appendCorsHeaders()
+            append("Content-Type: $mime\r\n")
+            append("Cache-Control: $cacheControl\r\n")
+            append("Content-Length: ${bytes.size}\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(hdr.toByteArray(Charsets.US_ASCII))
+        if (!isHead && bytes.isNotEmpty()) {
+            output.write(bytes)
+        }
+        output.flush()
     }
 
     private fun sendStreamResponse(
