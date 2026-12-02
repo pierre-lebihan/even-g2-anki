@@ -8,10 +8,15 @@
     "dev": "vite --host --port 5173",
     "build": "tsc && vite build",
     "preview": "vite preview --host --port 5173",
-    "sim": "evenhub-simulator --glow http://localhost:5173"
+    "sim": "evenhub-simulator --glow http://localhost:5173",
+    "reader:dev": "vite --config reader/vite.config.ts",
+    "reader:build": "tsc && vite build --config reader/vite.config.ts",
+    "reader:pack": "npm run reader:build && sdk_version=$(node -p \"require('./node_modules/@evenrealities/even_hub_sdk/package.json').version\") && evenhub pack reader/app.json reader/dist --sdk-ver \"$sdk_version\" -o reader/even-g2-reader.ehpk"
   },
   "dependencies": {
-    "@evenrealities/even_hub_sdk": "^0.0.16"
+    "@evenrealities/even_hub_sdk": "^0.0.16",
+    "@evenrealities/pretext": "0.1.4",
+    "@zip.js/zip.js": "2.8.11"
   },
   "devDependencies": {
     "@evenrealities/evenhub-cli": "^0.2.0",

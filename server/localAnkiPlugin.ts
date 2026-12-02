@@ -23,6 +23,7 @@ interface LocalAnkiCard {
   backAudio?: string[];
   frontImages?: string[];
   backImages?: string[];
+  imageOcclusion?: LocalImageOcclusion;
   frontItalic?: boolean;
   backItalic?: boolean;
   isItalic?: boolean;
@@ -71,6 +72,58 @@ const MIME_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
 };
+
+const IO_CLOZE_RE = /\{\{c(\d+)::image-occlusion:(rect|ellipse|poly):([^}]+)\}\}/gi;
+
+interface LocalImageOcclusion {
+  activeOrd: number;
+  shapes: Array<{
+    ord: number;
+    shape: 'rect' | 'ellipse' | 'poly';
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    hideAll: boolean;
+  }>;
+}
+
+function parseImageOcclusion(fields: string[], cardOrd: number): LocalImageOcclusion | undefined {
+  const occField = fields[0] ?? '';
+  if (!/image-occlusion:/i.test(occField)) return undefined;
+  const imgField = fields[1] ?? '';
+  if (extractImages(imgField).length === 0) return undefined;
+
+  const shapes: LocalImageOcclusion['shapes'] = [];
+  const re = new RegExp(IO_CLOZE_RE.source, 'gi');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(occField)) !== null) {
+    const ord = Number(m[1]);
+    const shape = m[2].toLowerCase() as 'rect' | 'ellipse' | 'poly';
+    const kv: Record<string, string> = {};
+    for (const token of m[3].split(':')) {
+      const eq = token.indexOf('=');
+      if (eq > 0) kv[token.slice(0, eq).trim().toLowerCase()] = token.slice(eq + 1).trim();
+    }
+    const left = Number(kv.left);
+    const top = Number(kv.top);
+    const width = Number(kv.width);
+    const height = Number(kv.height);
+    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height)) {
+      continue;
+    }
+    shapes.push({
+      ord,
+      shape,
+      left,
+      top,
+      width,
+      height,
+      hideAll: kv.oi === undefined ? true : Number(kv.oi) !== 0,
+    });
+  }
+  return shapes.length > 0 ? { activeOrd: cardOrd + 1, shapes } : undefined;
+}
 
 const IMG_TAG_RE = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
 
@@ -348,12 +401,19 @@ function queryLocalCards(deckId: string, limit: number): {
     const cards: LocalAnkiCard[] = rows.map((row) => {
       const fields = String(row.flds ?? '').split('\u001f');
       const cardOrd = Number(row.ord ?? 0);
-      const isReversed = cardOrd === 1 && fields.length >= 2;
-      const frontRaw = isReversed ? (fields[1] ?? '') : (fields[0] ?? '');
-      const backRaw = isReversed
-        ? (fields[0] ?? '')
-        : (fields[1] ?? '') || fields.slice(1).filter(Boolean).join('\n');
-      const extraRaw = fields.slice(2).join('\n');
+      const imageOcclusion = parseImageOcclusion(fields, cardOrd);
+      const isReversed = !imageOcclusion && cardOrd === 1 && fields.length >= 2;
+      const frontRaw = imageOcclusion
+        ? (fields[2] ?? '')
+        : isReversed
+          ? (fields[1] ?? '')
+          : (fields[0] ?? '');
+      const backRaw = imageOcclusion
+        ? (fields[3] ?? '')
+        : isReversed
+          ? (fields[0] ?? '')
+          : (fields[1] ?? '') || fields.slice(1).filter(Boolean).join('\n');
+      const extraRaw = imageOcclusion ? '' : fields.slice(2).join('\n');
 
       const frontAudio = extractSounds(frontRaw);
       const backAudio = extractSounds(backRaw);
@@ -362,10 +422,12 @@ function queryLocalCards(deckId: string, limit: number): {
         backAudio.push(...extraAudio);
       }
 
-      const frontImages = extractImages(frontRaw);
-      const backImages = extractImages(backRaw).filter((u) => !frontImages.includes(u));
+      const frontImages = imageOcclusion ? extractImages(fields[1] ?? '') : extractImages(frontRaw);
+      const backImages = imageOcclusion
+        ? []
+        : extractImages(backRaw).filter((u) => !frontImages.includes(u));
       const front = cleanAnkiHtml(frontRaw) || (frontImages.length > 0 ? '?' : '(Recto vide)');
-      const back = cleanAnkiHtml(backRaw) || '(Verso vide)';
+      const back = cleanAnkiHtml(backRaw) || (imageOcclusion ? 'Zone révélée (zoom)' : '(Verso vide)');
       const frontItalic = hasItalicMarkup(frontRaw);
       const backItalic = hasItalicMarkup(backRaw);
 
@@ -381,6 +443,7 @@ function queryLocalCards(deckId: string, limit: number): {
         backItalic: backItalic || undefined,
         frontImages: frontImages.length > 0 ? frontImages : undefined,
         backImages: backImages.length > 0 ? backImages : undefined,
+        imageOcclusion,
         noteId: Number(row.nid),
         cardOrd,
         reps: Number(row.reps ?? 0),

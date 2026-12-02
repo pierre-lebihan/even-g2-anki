@@ -395,7 +395,7 @@ function renderUI(): void {
   } else if (payload.imageUrl) {
     hudBody.textContent = `Chargement…\n${payload.imageCaption ?? payload.body}`;
     const imageUrl = payload.imageUrl;
-    void renderImageUrlToG2Png(imageUrl)
+    void renderImageUrlToG2Png(imageUrl, { occlusion: payload.imageOcclusion })
       .then(({ dataUrl }) => {
         if (seq !== previewRenderSeq || !dataUrl) return;
         const wrap = document.createElement('div');

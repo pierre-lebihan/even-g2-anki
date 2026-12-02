@@ -19,6 +19,21 @@ export type ControllerAction =
 
 export type KeyBindings = Record<ControllerAction, string[]>;
 
+export interface ImageOcclusionShape {
+  ord: number;
+  shape: 'rect' | 'ellipse' | 'poly';
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  hideAll: boolean;
+}
+
+export interface ImageOcclusionData {
+  activeOrd: number;
+  shapes: ImageOcclusionShape[];
+}
+
 export interface Card {
   id: string;
   deckId: string;
@@ -28,11 +43,14 @@ export interface Card {
   backAudio?: string[];
   frontImages?: string[];
   backImages?: string[];
+  imageOcclusion?: ImageOcclusionData;
   frontItalic?: boolean;
   backItalic?: boolean;
   isItalic?: boolean;
   suspended?: boolean;
   tags?: string[];
+  /** Exact per-button interval labels from AnkiDroid (FSRS/SM-2) */
+  nextReviewTimes?: Partial<Record<Rating, string>>;
   /** SM-2 scheduling state */
   reps: number;
   intervalDays: number;
@@ -76,6 +94,12 @@ export interface G2ViewPayload {
   bitmapItalic?: boolean;
   /** Card image (flag, map…) to render in the G2 image container */
   imageUrl?: string;
+  /** Optional Image Occlusion masks (full masked map on front, zoomed reveal on back) */
+  imageOcclusion?: {
+    activeOrd: number;
+    shapes: ImageOcclusionShape[];
+    reveal: boolean;
+  };
   /** Short text shown next to the image */
   imageCaption?: string;
   /** Display sleeping: glasses show nothing */

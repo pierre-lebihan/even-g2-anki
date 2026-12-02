@@ -1,4 +1,4 @@
-import type { Card } from '../types';
+import type { Card, ImageOcclusionShape } from '../types';
 
 export const G2_IMAGE_WIDTH = 200;
 export const G2_IMAGE_HEIGHT = 100;
@@ -176,20 +176,86 @@ async function fetchAsObjectUrl(url: string): Promise<{ objectUrl: string; isSvg
   return { objectUrl: URL.createObjectURL(blob), isSvg };
 }
 
+export interface RenderOcclusionOptions {
+  activeOrd: number;
+  shapes: ImageOcclusionShape[];
+  reveal: boolean;
+}
+
+function rgbToHsv(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  let h = 0;
+  if (d > 1e-4) {
+    if (max === rn) h = ((gn - bn) / d) % 6;
+    else if (max === gn) h = (bn - rn) / d + 2;
+    else h = (rn - gn) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  const s = max > 1e-4 ? d / max : 0;
+  return [h, s, max];
+}
+
+/**
+ * Map flag colors to distinct brightness + heraldic hatching patterns so Red, Green,
+ * Blue, Yellow, White and Black stay unmistakably distinguishable on monochrome G2.
+ */
+function flagPixelToG2(r: number, g: number, b: number, a: number, x: number, y: number): number {
+  if (a < 20) return 0;
+  const [h, s, v] = rgbToHsv(r, g, b);
+  if (v < 0.18) return 10; // Black
+  if (s < 0.22) {
+    return v > 0.78 ? 255 : Math.round(v * 235); // White / Grey
+  }
+  // Yellow / Gold: very bright with subtle stipple
+  if (h >= 38 && h < 72) {
+    return x % 4 === 0 && y % 4 === 0 ? 195 : 240;
+  }
+  // Orange: bright-medium with fine dots
+  if (h >= 18 && h < 38) {
+    return (x + y) % 3 === 0 ? 130 : 195;
+  }
+  // Red: solid medium-bright fill
+  if (h < 18 || h >= 335) {
+    return 155;
+  }
+  // Green: diagonal stripes ///
+  if (h >= 72 && h < 165) {
+    return (x + y) % 5 < 2 ? 210 : 45;
+  }
+  // Blue / Cyan: horizontal stripes ===
+  if (h >= 165 && h < 265) {
+    return y % 4 < 2 ? 120 : 20;
+  }
+  // Purple / Magenta: crosshatch xxx
+  return (x + y) % 5 === 0 || (x - y + 1000) % 5 === 0 ? 175 : 35;
+}
+
 /**
  * Load a card image (PNG/JPG/SVG/WEBP…) and convert it into a high-contrast greyscale PNG
- * sized for the Even G2 image container. Mostly-bright images (white map backgrounds) are
- * inverted so the background stays dark (= transparent on the glasses).
+ * sized for the Even G2 image container.
+ * - Flag images use heraldic color-to-pattern mapping so colors remain distinguishable in monochrome.
+ * - Image Occlusion cards draw masks on Recto and auto-zoom into the revealed box on Verso.
+ * - Standard maps invert bright white backgrounds so lines/text pop on the transparent G2 display.
  */
 export function renderImageUrlToG2Png(
   url: string,
-  options: { width?: number; height?: number } = {},
+  options: { width?: number; height?: number; occlusion?: RenderOcclusionOptions } = {},
 ): Promise<{ pngBytes: Uint8Array; dataUrl: string }> {
   const width = options.width ?? G2_PHOTO_WIDTH;
   const height = options.height ?? G2_PHOTO_HEIGHT;
-  const key = `${width}x${height}:${url}`;
+  const occ = options.occlusion;
+  const occKey = occ ? `:occ-${occ.activeOrd}-${occ.reveal ? 'R' : 'Q'}` : '';
+  const key = `${width}x${height}:${url}${occKey}`;
   const cached = photoCache.get(key);
   if (cached) return cached;
+
+  const isFlag = /flag/i.test(url);
 
   const job = (async () => {
     const { objectUrl, isSvg } = await fetchAsObjectUrl(url);
@@ -210,62 +276,154 @@ export function renderImageUrlToG2Png(
 
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, width, height);
-      const scale = Math.min(width / srcW, height / srcH);
-      const drawW = Math.max(1, Math.round(srcW * scale));
-      const drawH = Math.max(1, Math.round(srcH * scale));
-      const dx = Math.round((width - drawW) / 2);
-      const dy = Math.round((height - drawH) / 2);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, dx, dy, drawW, drawH);
+
+      let cropX = 0;
+      let cropY = 0;
+      let cropW = srcW;
+      let cropH = srcH;
+      let drawX = 0;
+      let drawY = 0;
+      let drawW = width;
+      let drawH = height;
+
+      const activeShape = occ?.shapes.find((s) => s.ord === occ.activeOrd);
+      if (occ?.reveal && activeShape) {
+        // Zoom around the revealed occlusion box so small city names are crisp and legible on 288x144
+        const targetW = Math.max(activeShape.width * srcW * 3.8, srcW * 0.28);
+        const targetH = Math.max(activeShape.height * srcH * 4.5, targetW * (height / width));
+        cropW = Math.min(srcW, Math.max(targetW, targetH * (width / height)));
+        cropH = Math.min(srcH, cropW * (height / width));
+        if (cropH > srcH) {
+          cropH = srcH;
+          cropW = Math.min(srcW, cropH * (width / height));
+        }
+        const cx = (activeShape.left + activeShape.width / 2) * srcW;
+        const cy = (activeShape.top + activeShape.height / 2) * srcH;
+        cropX = Math.max(0, Math.min(srcW - cropW, cx - cropW / 2));
+        cropY = Math.max(0, Math.min(srcH - cropH, cy - cropH / 2));
+
+        const scale = Math.min(width / cropW, height / cropH);
+        drawW = Math.max(1, Math.round(cropW * scale));
+        drawH = Math.max(1, Math.round(cropH * scale));
+        drawX = Math.round((width - drawW) / 2);
+        drawY = Math.round((height - drawH) / 2);
+        ctx.drawImage(img, cropX, cropY, cropW, cropH, drawX, drawY, drawW, drawH);
+      } else {
+        const scale = Math.min(width / srcW, height / srcH);
+        drawW = Math.max(1, Math.round(srcW * scale));
+        drawH = Math.max(1, Math.round(srcH * scale));
+        drawX = Math.round((width - drawW) / 2);
+        drawY = Math.round((height - drawH) / 2);
+        ctx.drawImage(img, drawX, drawY, drawW, drawH);
+      }
 
       const imageData = ctx.getImageData(0, 0, width, height);
       const px = imageData.data;
-      const lum = new Float32Array(width * height);
-      let sum = 0;
-      let count = 0;
-      let minL = 1;
-      let maxL = 0;
-      for (let i = 0, p = 0; i < px.length; i += 4, p += 1) {
-        const a = px[i + 3] / 255;
-        const l = ((0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255) * a;
-        lum[p] = l;
-        const x = p % width;
-        const y = Math.floor(p / width);
-        if (x >= dx && x < dx + drawW && y >= dy && y < dy + drawH) {
-          sum += l;
-          count += 1;
-          if (l < minL) minL = l;
-          if (l > maxL) maxL = l;
-        }
-      }
-      const mean = count > 0 ? sum / count : 0;
-      const invert = mean > 0.55;
-      const range = Math.max(0.15, maxL - minL);
 
-      for (let i = 0, p = 0; i < px.length; i += 4, p += 1) {
-        const x = p % width;
-        const y = Math.floor(p / width);
-        const inside = x >= dx && x < dx + drawW && y >= dy && y < dy + drawH;
-        let v = 0;
-        if (inside) {
-          let n = (lum[p] - minL) / range;
-          if (invert) n = 1 - n;
-          n = Math.min(1, Math.max(0, n));
-          // Slight gamma lift so mid-greys stay visible on the green micro-LED
-          v = Math.round(Math.pow(n, 0.8) * 255);
+      if (isFlag && !occ) {
+        for (let i = 0, p = 0; i < px.length; i += 4, p += 1) {
+          const x = p % width;
+          const y = Math.floor(p / width);
+          const inside = x >= drawX && x < drawX + drawW && y >= drawY && y < drawY + drawH;
+          const v = inside ? flagPixelToG2(px[i], px[i + 1], px[i + 2], px[i + 3], x, y) : 0;
+          px[i] = v;
+          px[i + 1] = v;
+          px[i + 2] = v;
+          px[i + 3] = 255;
         }
-        px[i] = v;
-        px[i + 1] = v;
-        px[i + 2] = v;
-        px[i + 3] = 255;
+      } else {
+        const lum = new Float32Array(width * height);
+        let sum = 0;
+        let count = 0;
+        let minL = 1;
+        let maxL = 0;
+        for (let i = 0, p = 0; i < px.length; i += 4, p += 1) {
+          const a = px[i + 3] / 255;
+          const l = ((0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255) * a;
+          lum[p] = l;
+          const x = p % width;
+          const y = Math.floor(p / width);
+          if (x >= drawX && x < drawX + drawW && y >= drawY && y < drawY + drawH) {
+            sum += l;
+            count += 1;
+            if (l < minL) minL = l;
+            if (l > maxL) maxL = l;
+          }
+        }
+        const mean = count > 0 ? sum / count : 0;
+        const invert = mean > 0.55;
+        const range = Math.max(0.15, maxL - minL);
+
+        for (let i = 0, p = 0; i < px.length; i += 4, p += 1) {
+          const x = p % width;
+          const y = Math.floor(p / width);
+          const inside = x >= drawX && x < drawX + drawW && y >= drawY && y < drawY + drawH;
+          let v = 0;
+          if (inside) {
+            let n = (lum[p] - minL) / range;
+            if (invert) n = 1 - n;
+            n = Math.min(1, Math.max(0, n));
+            // Slight gamma lift so mid-greys stay visible on the green micro-LED
+            v = Math.round(Math.pow(n, 0.8) * 255);
+          }
+          px[i] = v;
+          px[i + 1] = v;
+          px[i + 2] = v;
+          px[i + 3] = 255;
+        }
       }
       ctx.putImageData(imageData, 0, 0);
+
+      // Draw Image Occlusion overlays in canvas coordinates
+      if (occ) {
+        const toCanvasRect = (s: ImageOcclusionShape) => {
+          const sx = s.left * srcW;
+          const sy = s.top * srcH;
+          const sw = s.width * srcW;
+          const sh = s.height * srcH;
+          const rx = drawX + ((sx - cropX) / cropW) * drawW;
+          const ry = drawY + ((sy - cropY) / cropH) * drawH;
+          const rw = (sw / cropW) * drawW;
+          const rh = (sh / cropH) * drawH;
+          return { rx, ry, rw, rh };
+        };
+
+        for (const s of occ.shapes) {
+          const isActive = s.ord === occ.activeOrd;
+          const { rx, ry, rw, rh } = toCanvasRect(s);
+          if (rx + rw < 0 || ry + rh < 0 || rx > width || ry > height) continue;
+
+          if (isActive) {
+            if (occ.reveal) {
+              // Revealed answer: bright thin frame around the text, no fill
+              ctx.strokeStyle = '#FFFFFF';
+              ctx.lineWidth = 1.5;
+              ctx.strokeRect(rx - 1, ry - 1, rw + 2, rh + 2);
+            } else {
+              // Target mask on question: unmistakable bright white block with dark inner frame
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(rx, ry, Math.max(8, rw), Math.max(6, rh));
+              ctx.strokeStyle = '#000000';
+              ctx.lineWidth = 1;
+              ctx.strokeRect(rx + 1.5, ry + 1.5, Math.max(5, rw - 3), Math.max(3, rh - 3));
+            }
+          } else if (s.hideAll) {
+            // Other hidden labels: solid black box with subtle outline
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(rx, ry, rw, rh);
+            ctx.strokeStyle = '#666666';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
+          }
+        }
+      }
 
       // Thin frame so flags with dark stripes keep a visible outline
       ctx.strokeStyle = '#808080';
       ctx.lineWidth = 1;
-      ctx.strokeRect(dx + 0.5, dy + 0.5, Math.max(1, drawW - 1), Math.max(1, drawH - 1));
+      ctx.strokeRect(drawX + 0.5, drawY + 0.5, Math.max(1, drawW - 1), Math.max(1, drawH - 1));
 
       const dataUrl = canvas.toDataURL('image/png');
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
@@ -300,7 +458,16 @@ export function prefetchCardsForG2(cards: Card[]): void {
     const frontUrl = card.frontImages?.[0];
     const backUrl = card.backImages?.[0];
     if (frontUrl) {
-      void renderImageUrlToG2Png(frontUrl).catch(() => {});
+      if (card.imageOcclusion) {
+        void renderImageUrlToG2Png(frontUrl, {
+          occlusion: { ...card.imageOcclusion, reveal: false },
+        }).catch(() => {});
+        void renderImageUrlToG2Png(frontUrl, {
+          occlusion: { ...card.imageOcclusion, reveal: true },
+        }).catch(() => {});
+      } else {
+        void renderImageUrlToG2Png(frontUrl).catch(() => {});
+      }
     }
     if (backUrl && backUrl !== frontUrl) {
       void renderImageUrlToG2Png(backUrl).catch(() => {});

@@ -345,6 +345,12 @@ export class G2Bridge {
     }
   }
 
+  private photoKeyFor(payload: G2ViewPayload): string | null {
+    if (!payload.imageUrl) return null;
+    const occ = payload.imageOcclusion;
+    return occ ? `${payload.imageUrl}:occ-${occ.activeOrd}-${occ.reveal ? 'R' : 'Q'}` : payload.imageUrl;
+  }
+
   private bitmapKeyFor(payload: G2ViewPayload): string | null {
     if (!payload.bitmapText) return null;
     return `${payload.bitmapItalic ? 'i' : 'n'}:${payload.bitmapText}`;
@@ -356,7 +362,7 @@ export class G2Bridge {
     forceFresh: boolean,
   ): boolean {
     if (mode === 'photo' && payload.imageUrl) {
-      return forceFresh || payload.imageUrl !== this.lastPhotoUrl;
+      return forceFresh || this.photoKeyFor(payload) !== this.lastPhotoUrl;
     }
     if (mode === 'image' && payload.bitmapText) {
       return forceFresh || this.bitmapKeyFor(payload) !== this.lastBitmapKey;
@@ -383,7 +389,7 @@ export class G2Bridge {
     if (mode === 'image' && payload.bitmapText) {
       await this.pushBitmapData(bridge, payload.bitmapText, payload.bitmapItalic);
     } else if (mode === 'photo' && payload.imageUrl) {
-      await this.pushPhotoData(bridge, payload.imageUrl);
+      await this.pushPhotoData(bridge, payload);
     }
     if (mode !== 'photo') {
       this.lastPhotoUrl = null;
@@ -393,14 +399,18 @@ export class G2Bridge {
     }
   }
 
-  private async pushPhotoData(bridge: EvenAppBridge, url: string): Promise<void> {
+  private async pushPhotoData(bridge: EvenAppBridge, payload: G2ViewPayload): Promise<void> {
+    if (!payload.imageUrl) return;
     let pngBytes: Uint8Array;
     try {
-      ({ pngBytes } = await renderImageUrlToG2Png(url));
+      ({ pngBytes } = await renderImageUrlToG2Png(payload.imageUrl, {
+        occlusion: payload.imageOcclusion,
+      }));
     } catch {
       return;
     }
     if (pngBytes.length === 0 || this.pendingPayload) return;
+    const key = this.photoKeyFor(payload);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (this.pendingPayload) return;
       const res = await bridge.updateImageRawData(
@@ -411,7 +421,7 @@ export class G2Bridge {
         }),
       );
       if (ImageRawDataUpdateResult.isSuccess(res)) {
-        this.lastPhotoUrl = url;
+        this.lastPhotoUrl = key;
         return;
       }
     }

@@ -83,10 +83,24 @@ export function reviewCard(card: Card, rating: Rating, now: number = Date.now())
   };
 }
 
+function compactAnkiInterval(raw: string): string {
+  return raw
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^<\s*/, '<')
+    .replace(/\s*(min|m|h|j|d|mo|a|y)\.?$/i, '$1')
+    .trim();
+}
+
 /**
  * Format the preview interval label (in French) for a rating button on a given card.
+ * Prefers exact AnkiDroid scheduler labels (`nextReviewTimes`) when available.
  */
 export function formatNextInterval(card: Card, rating: Rating, now: number = Date.now()): string {
+  const remote = card.nextReviewTimes?.[rating];
+  if (remote && remote.trim().length > 0) {
+    return compactAnkiInterval(remote);
+  }
   const next = reviewCard(card, rating, now);
   const diffMs = Math.max(0, next.dueAt - now);
   const diffMin = Math.round(diffMs / MINUTE_MS);

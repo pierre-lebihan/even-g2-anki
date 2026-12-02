@@ -99,6 +99,10 @@ class AnkiBridgeService : Service() {
             "<hr[^>]*id\\s*=\\s*[\"']?answer[\"']?[^>]*>",
             RegexOption.IGNORE_CASE
         )
+        private val IO_CLOZE_REGEX = Regex(
+            """\{\{c(\d+)::image-occlusion:(rect|ellipse|poly):([^}]+)\}\}""",
+            RegexOption.IGNORE_CASE
+        )
     }
 
     private var serverSocket: ServerSocket? = null
@@ -574,21 +578,31 @@ class AnkiBridgeService : Service() {
             val idxCardOrd = c.getColumnIndex("ord").let {
                 if (it >= 0) it else c.getColumnIndex("card_ord")
             }
+            val idxNextReviewTimes = c.getColumnIndex("next_review_times").let {
+                if (it >= 0) it else c.getColumnIndex("next_review_texts")
+            }
 
             while (c.moveToNext()) {
                 if (idxNoteId < 0 || idxCardOrd < 0) continue
                 val noteId = c.getLong(idxNoteId)
                 val cardOrd = c.getInt(idxCardOrd)
+                val nextReviewTimesJson = if (idxNextReviewTimes >= 0) {
+                    parseNextReviewTimes(c.getString(idxNextReviewTimes))
+                } else null
 
                 val flds = queryNoteFields(noteId)
                 val fields = flds?.split("\u001f") ?: emptyList()
 
+                val ioOcclusion = parseImageOcclusion(fields, cardOrd)
                 var frontRaw = ""
                 var backRaw = ""
                 var usedRendered = false
                 var extraRaw = ""
 
-                if (fields.isNotEmpty()) {
+                if (ioOcclusion != null) {
+                    frontRaw = fields.getOrNull(2).orEmpty()
+                    backRaw = fields.getOrNull(3).orEmpty()
+                } else if (fields.isNotEmpty()) {
                     val isReversed = cardOrd == 1 && fields.size >= 2
                     frontRaw = if (isReversed) fields[1] else fields[0]
                     backRaw = if (isReversed) {
@@ -604,7 +618,7 @@ class AnkiBridgeService : Service() {
                     backRaw = simple.second
                 }
 
-                val renderedSides = queryRenderedCardSides(noteId, cardOrd)
+                val renderedSides = if (ioOcclusion != null) null else queryRenderedCardSides(noteId, cardOrd)
                 // Multi-field / multi-template notes (Ultimate Geography, Départements, US States…):
                 // the raw fields[0]/fields[1] mapping is wrong, use AnkiDroid's rendered card instead.
                 if (renderedSides != null && (fields.size > 2 || cardOrd > 1 || fields.isEmpty())) {
@@ -616,11 +630,19 @@ class AnkiBridgeService : Service() {
                         usedRendered = true
                     }
                 }
-                val frontImages = (renderedSides?.first?.let { extractImages(it) } ?: emptyList())
-                    .ifEmpty { extractImages(frontRaw) }.distinct()
-                val backImages = (renderedSides?.second?.let { extractImages(it) } ?: emptyList())
-                    .ifEmpty { extractImages(backRaw) }.distinct()
-                    .filter { it !in frontImages }
+                val frontImages = if (ioOcclusion != null) {
+                    extractImages(fields.getOrNull(1).orEmpty()).distinct()
+                } else {
+                    (renderedSides?.first?.let { extractImages(it) } ?: emptyList())
+                        .ifEmpty { extractImages(frontRaw) }.distinct()
+                }
+                val backImages = if (ioOcclusion != null) {
+                    emptyList()
+                } else {
+                    (renderedSides?.second?.let { extractImages(it) } ?: emptyList())
+                        .ifEmpty { extractImages(backRaw) }.distinct()
+                        .filter { it !in frontImages }
+                }
                 val renderedFrontAudio = renderedSides?.first?.let { extractSounds(it) } ?: emptyList()
                 val renderedBackAudio = renderedSides?.second?.let { extractSounds(it) } ?: emptyList()
 
@@ -647,7 +669,11 @@ class AnkiBridgeService : Service() {
                     if (frontImages.isNotEmpty()) "?" else "(Recto vide)"
                 }
                 val back = cleanSide(backRaw).ifBlank {
-                    if (backImages.isNotEmpty()) "" else "(Verso vide)"
+                    when {
+                        ioOcclusion != null -> "Zone révélée (zoom)"
+                        backImages.isNotEmpty() -> ""
+                        else -> "(Verso vide)"
+                    }
                 }
                 val frontItalic = ITALIC_REGEX.containsMatchIn(frontRaw)
                 val backItalic = ITALIC_REGEX.containsMatchIn(backRaw)
@@ -664,6 +690,13 @@ class AnkiBridgeService : Service() {
                     .put("ease", 2.5)
                     .put("lapses", 0)
                     .put("dueAt", 0)
+
+                if (nextReviewTimesJson != null) {
+                    cardJson.put("nextReviewTimes", nextReviewTimesJson)
+                }
+                if (ioOcclusion != null) {
+                    cardJson.put("imageOcclusion", ioOcclusion)
+                }
 
                 if (frontAudio.isNotEmpty()) {
                     cardJson.put("frontAudio", JSONArray(frontAudio))
@@ -707,6 +740,75 @@ class AnkiBridgeService : Service() {
             .put("deck", deckJson)
             .put("cards", cardsArray)
             .toString()
+    }
+
+    private fun parseNextReviewTimes(raw: String?): JSONObject? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            val arr = JSONArray(raw)
+            if (arr.length() < 2) return null
+            val out = JSONObject()
+            when (arr.length()) {
+                2 -> {
+                    out.put("again", arr.optString(0, ""))
+                    out.put("good", arr.optString(1, ""))
+                }
+                3 -> {
+                    out.put("again", arr.optString(0, ""))
+                    out.put("good", arr.optString(1, ""))
+                    out.put("easy", arr.optString(2, ""))
+                }
+                else -> {
+                    out.put("again", arr.optString(0, ""))
+                    out.put("hard", arr.optString(1, ""))
+                    out.put("good", arr.optString(2, ""))
+                    out.put("easy", arr.optString(3, ""))
+                }
+            }
+            out
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseImageOcclusion(fields: List<String>, cardOrd: Int): JSONObject? {
+        val occlusionField = fields.getOrNull(0) ?: return null
+        if (!occlusionField.contains("image-occlusion:", ignoreCase = true)) return null
+        val imageField = fields.getOrNull(1) ?: return null
+        if (extractImages(imageField).isEmpty()) return null
+
+        val shapes = JSONArray()
+        for (match in IO_CLOZE_REGEX.findAll(occlusionField)) {
+            val ord = match.groupValues[1].toIntOrNull() ?: continue
+            val shapeType = match.groupValues[2].lowercase(Locale.US)
+            val params = match.groupValues[3]
+            val kv = mutableMapOf<String, String>()
+            for (token in params.split(":")) {
+                val eq = token.indexOf('=')
+                if (eq > 0) {
+                    kv[token.substring(0, eq).trim().lowercase(Locale.US)] = token.substring(eq + 1).trim()
+                }
+            }
+            val left = kv["left"]?.toDoubleOrNull() ?: continue
+            val top = kv["top"]?.toDoubleOrNull() ?: continue
+            val width = kv["width"]?.toDoubleOrNull() ?: continue
+            val height = kv["height"]?.toDoubleOrNull() ?: continue
+            val hideAll = (kv["oi"]?.toIntOrNull() ?: 1) != 0
+            shapes.put(
+                JSONObject()
+                    .put("ord", ord)
+                    .put("shape", shapeType)
+                    .put("left", left)
+                    .put("top", top)
+                    .put("width", width)
+                    .put("height", height)
+                    .put("hideAll", hideAll)
+            )
+        }
+        if (shapes.length() == 0) return null
+        return JSONObject()
+            .put("activeOrd", cardOrd + 1)
+            .put("shapes", shapes)
     }
 
     private fun queryNoteFields(noteId: Long): String? {

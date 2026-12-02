@@ -114,6 +114,17 @@ The Android Bridge APK (`Even G2 Anki Bridge`) bundles the built Even G2 web app
 
 ---
 
+## Even G2 Reader
+
+The separate Even Hub reader imports a DRM-free EPUB on the phone and keeps the latest book and reading position locally. It uses the existing Android accessibility bridge. On the 8BitDo Micro, **↑ / ↓** turn pages and the shoulder button **R** hides or restores the current page.
+
+```bash
+npm run reader:dev
+npm run reader:pack
+```
+
+The package is written to `reader/even-g2-reader.ehpk`. For the locked-phone test, install the reader from Even Hub’s beta channel, open an EPUB, turn a few pages with the phone locked, then press **R** twice to resume at the same place.
+
 ## License
 
 [MIT](LICENSE)

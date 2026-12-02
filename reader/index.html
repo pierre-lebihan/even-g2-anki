@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5eee0">
+    <title>Even G2 Reader</title>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Even G2 Reader</h1>
+        <div class="connection"><span id="g2-status">Connexion aux lunettes…</span><span id="controller-status">Manette en attente</span></div>
+      </header>
+      <label class="import">Ouvrir un EPUB <input id="book-file" type="file" accept=".epub,application/epub+zip"></label>
+      <p id="notice" role="status">Choisis un EPUB sans DRM. Il reste sur ce téléphone.</p>
+      <section id="book" hidden aria-labelledby="book-title">
+        <h2 id="book-title"></h2>
+        <p id="book-page" aria-live="polite"></p>
+        <nav aria-label="Commandes de lecture">
+          <button id="previous" type="button">Précédente</button>
+          <button id="next" type="button">Suivante</button>
+          <button id="display" type="button">Masquer l’affichage</button>
+        </nav>
+        <p class="controls">Manette <kbd>↑</kbd> <kbd>↓</kbd> pour changer de page · <kbd>R</kbd> pour masquer ou rétablir l’affichage.</p>
+      </section>
+    </main>
+    <script type="module" src="../src/reader/main.ts"></script>
+  </body>
+</html>

@@ -850,8 +850,10 @@ export class AnkiStore {
       const audioIcon = (isQuestion ? card.frontAudio?.length : card.backAudio?.length || card.frontAudio?.length)
         ? ' 🔊'
         : '';
+      const isFlag = /flag/i.test(imageUrl);
+      const flagLegend = isFlag && isQuestion ? '\n\n■ Rouge  /// Vert\n═ Bleu   ░ Jaune' : '';
       const caption = isQuestion
-        ? truncateText(card.front, 180)
+        ? `${truncateText(card.front, 140)}${flagLegend}`
         : [truncateText(card.front.replace(/\n+/g, ' / '), 50), '──────', truncateText(card.back, 220)]
             .filter((part) => part.trim().length > 0)
             .join('\n');
@@ -863,6 +865,9 @@ export class AnkiStore {
           ? '[A] Réponse  [L] Préc.  [−] Paquets'
           : `[B] ${formatNextInterval(card, 'again', now)}  [Y] ${formatNextInterval(card, 'hard', now)}  [A] ${formatNextInterval(card, 'good', now)}  [X] ${formatNextInterval(card, 'easy', now)}`,
         imageUrl,
+        imageOcclusion: card.imageOcclusion
+          ? { ...card.imageOcclusion, reveal: !isQuestion }
+          : undefined,
         imageCaption: caption,
       };
     }
