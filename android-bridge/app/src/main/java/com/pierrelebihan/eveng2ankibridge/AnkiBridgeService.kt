@@ -199,6 +199,11 @@ class AnkiBridgeService : Service() {
                         sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", if (method == "HEAD") "" else json)
                     }
 
+                    (method == "GET" || method == "HEAD") && path == "/api/local-anki/debug" -> {
+                        val json = queryDebugJson()
+                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", if (method == "HEAD") "" else json)
+                    }
+
                     (method == "GET" || method == "HEAD") && path == "/api/local-anki/cards" -> {
                         val params = parseQueryParams(query)
                         val deckId = params["deckId"] ?: ""
@@ -247,12 +252,48 @@ class AnkiBridgeService : Service() {
         }
     }
 
+    private fun queryDebugJson(): String {
+        val out = JSONObject()
+        val decksSample = JSONArray()
+        contentResolver.query(DECKS_URI, null, null, null, null)?.use { c ->
+            out.put("deckColumns", JSONArray(c.columnNames.toList()))
+            var n = 0
+            while (c.moveToNext() && n < 10) {
+                val row = JSONObject()
+                for (i in 0 until c.columnCount) {
+                    row.put(c.getColumnName(i), c.getString(i))
+                }
+                decksSample.put(row)
+                n++
+            }
+        }
+        out.put("decksSample", decksSample)
+
+        val schedSample = JSONArray()
+        contentResolver.query(SCHEDULE_URI, null, null, null, null)?.use { c ->
+            out.put("scheduleColumns", JSONArray(c.columnNames.toList()))
+            var n = 0
+            while (c.moveToNext() && n < 5) {
+                val row = JSONObject()
+                for (i in 0 until c.columnCount) {
+                    row.put(c.getColumnName(i), c.getString(i))
+                }
+                schedSample.put(row)
+                n++
+            }
+        }
+        out.put("scheduleDefaultSample", schedSample)
+        return out.toString()
+    }
+
     private fun queryDecksJson(): String {
         val decksArray = JSONArray()
         contentResolver.query(DECKS_URI, null, null, null, null)?.use { cursor ->
             val idxId = cursor.getColumnIndex("deck_id")
             val idxName = cursor.getColumnIndex("deck_name")
-            val idxCounts = cursor.getColumnIndex("deck_counts")
+            val idxCounts = cursor.getColumnIndex("deck_count").let {
+                if (it >= 0) it else cursor.getColumnIndex("deck_counts")
+            }
 
             while (cursor.moveToNext()) {
                 val id = if (idxId >= 0) cursor.getLong(idxId).toString() else continue
@@ -314,20 +355,35 @@ class AnkiBridgeService : Service() {
         val localDeckId = "local-$deckId"
         val cardsArray = JSONArray()
 
-        contentResolver.query(
-            SCHEDULE_URI,
-            null,
-            "limit=?,deckID=?",
-            arrayOf(limit.toString(), deckId),
-            null
-        )?.use { cursor ->
-            val idxNoteId = cursor.getColumnIndex("note_id")
-            val idxCardOrd = cursor.getColumnIndex("card_ord")
+        val selectionsToTry = listOf("limit=?, deckID=?", "limit=?,deckID=?")
+        var cursor = null as android.database.Cursor?
+        for (sel in selectionsToTry) {
+            val c = contentResolver.query(
+                SCHEDULE_URI,
+                null,
+                sel,
+                arrayOf(limit.toString(), deckId),
+                null
+            )
+            if (c != null && c.count > 0) {
+                cursor = c
+                break
+            }
+            c?.close()
+        }
 
-            while (cursor.moveToNext()) {
+        cursor?.use { c ->
+            val idxNoteId = c.getColumnIndex("note_id")
+            val idxCardOrd = c.getColumnIndex("ord").let {
+                if (it >= 0) it else c.getColumnIndex("card_ord")
+            }
+            val idxMediaFiles = c.getColumnIndex("media_files")
+
+            while (c.moveToNext()) {
                 if (idxNoteId < 0 || idxCardOrd < 0) continue
-                val noteId = cursor.getLong(idxNoteId)
-                val cardOrd = cursor.getInt(idxCardOrd)
+                val noteId = c.getLong(idxNoteId)
+                val cardOrd = c.getInt(idxCardOrd)
+                val mediaFilesRaw = if (idxMediaFiles >= 0) c.getString(idxMediaFiles) else null
 
                 val flds = queryNoteFields(noteId)
                 val fields = flds?.split("\u001f") ?: emptyList()
@@ -358,6 +414,22 @@ class AnkiBridgeService : Service() {
                 if (extraAudio.isNotEmpty()) {
                     if (frontAudio.isEmpty()) frontAudio.addAll(extraAudio)
                     if (backAudio.isEmpty()) backAudio.addAll(extraAudio)
+                }
+                if (!mediaFilesRaw.isNullOrBlank()) {
+                    try {
+                        val arr = JSONArray(mediaFilesRaw)
+                        for (i in 0 until arr.length()) {
+                            val fname = arr.optString(i).trim()
+                            if (fname.endsWith(".mp3", true) || fname.endsWith(".ogg", true) ||
+                                fname.endsWith(".wav", true) || fname.endsWith(".m4a", true)
+                            ) {
+                                val url = "http://127.0.0.1:$PORT/api/local-anki/media/${URLEncoder.encode(fname, "UTF-8").replace("+", "%20")}"
+                                if (frontAudio.isEmpty()) frontAudio.add(url)
+                                if (backAudio.isEmpty()) backAudio.add(url)
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
                 }
 
                 val front = cleanAnkiHtml(frontRaw).ifBlank { "(Recto vide)" }
@@ -434,7 +506,7 @@ class AnkiBridgeService : Service() {
         if (noteId < 0 || cardOrd < 0) return false
         val values = ContentValues().apply {
             put("note_id", noteId)
-            put("card_ord", cardOrd)
+            put("ord", cardOrd)
             put("ease", ease)
             put("time_taken", timeTakenMs)
         }
@@ -445,7 +517,7 @@ class AnkiBridgeService : Service() {
         if (noteId < 0 || cardOrd < 0) return false
         val values = ContentValues().apply {
             put("note_id", noteId)
-            put("card_ord", cardOrd)
+            put("ord", cardOrd)
             put("suspend", 1)
         }
         return contentResolver.update(SCHEDULE_URI, values, null, null) > 0

@@ -81,6 +81,7 @@ class MainActivity : Activity() {
 
         if (hasAnkiPermission() && !AnkiBridgeService.isRunning.get()) {
             startBridgeService()
+            window.decorView.postDelayed({ refreshUi() }, 300)
         }
         refreshUi()
     }
