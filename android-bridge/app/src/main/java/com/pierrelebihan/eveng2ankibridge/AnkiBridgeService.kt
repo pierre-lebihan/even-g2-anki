@@ -406,13 +406,11 @@ class AnkiBridgeService : Service() {
             val idxCardOrd = c.getColumnIndex("ord").let {
                 if (it >= 0) it else c.getColumnIndex("card_ord")
             }
-            val idxMediaFiles = c.getColumnIndex("media_files")
 
             while (c.moveToNext()) {
                 if (idxNoteId < 0 || idxCardOrd < 0) continue
                 val noteId = c.getLong(idxNoteId)
                 val cardOrd = c.getInt(idxCardOrd)
-                val mediaFilesRaw = if (idxMediaFiles >= 0) c.getString(idxMediaFiles) else null
 
                 val flds = queryNoteFields(noteId)
                 val fields = flds?.split("\u001f") ?: emptyList()
@@ -437,28 +435,24 @@ class AnkiBridgeService : Service() {
                     backRaw = simple.second
                 }
 
-                val frontAudio = extractSounds(frontRaw).toMutableList()
-                val backAudio = extractSounds(backRaw).toMutableList()
-                val extraAudio = extractSounds(extraRaw)
-                if (extraAudio.isNotEmpty()) {
-                    if (frontAudio.isEmpty()) frontAudio.addAll(extraAudio)
-                    if (backAudio.isEmpty()) backAudio.addAll(extraAudio)
-                }
-                if (!mediaFilesRaw.isNullOrBlank()) {
-                    try {
-                        val arr = JSONArray(mediaFilesRaw)
-                        for (i in 0 until arr.length()) {
-                            val fname = arr.optString(i).trim()
-                            if (fname.endsWith(".mp3", true) || fname.endsWith(".ogg", true) ||
-                                fname.endsWith(".wav", true) || fname.endsWith(".m4a", true)
-                            ) {
-                                val url = "http://127.0.0.1:$PORT/api/local-anki/media/${URLEncoder.encode(fname, "UTF-8").replace("+", "%20")}"
-                                if (frontAudio.isEmpty()) frontAudio.add(url)
-                                if (backAudio.isEmpty()) backAudio.add(url)
-                            }
-                        }
-                    } catch (_: Exception) {
+                val renderedSides = queryRenderedCardSides(noteId, cardOrd)
+                val renderedFrontAudio = renderedSides?.first?.let { extractSounds(it) } ?: emptyList()
+                val renderedBackAudio = renderedSides?.second?.let { extractSounds(it) } ?: emptyList()
+
+                val frontAudio: List<String>
+                val backAudio: List<String>
+                if (renderedFrontAudio.isNotEmpty() || renderedBackAudio.isNotEmpty()) {
+                    frontAudio = renderedFrontAudio.distinct()
+                    backAudio = renderedBackAudio.distinct()
+                } else {
+                    val rawFrontAudio = extractSounds(frontRaw).distinct()
+                    val rawBackAudio = extractSounds(backRaw).toMutableList()
+                    val extraAudio = extractSounds(extraRaw)
+                    if (extraAudio.isNotEmpty() && rawFrontAudio.isEmpty() && rawBackAudio.isEmpty()) {
+                        rawBackAudio.addAll(extraAudio)
                     }
+                    frontAudio = rawFrontAudio
+                    backAudio = rawBackAudio.distinct()
                 }
 
                 val front = cleanAnkiHtml(frontRaw).ifBlank { "(Recto vide)" }
@@ -512,6 +506,37 @@ class AnkiBridgeService : Service() {
             if (c.moveToFirst()) {
                 val idx = c.getColumnIndex("flds")
                 if (idx >= 0) return c.getString(idx)
+            }
+        }
+        return null
+    }
+
+    private fun queryRenderedCardSides(noteId: Long, cardOrd: Int): Pair<String, String>? {
+        val cardUri = Uri.parse("content://com.ichi2.anki.flashcards/notes/$noteId/cards/$cardOrd")
+        contentResolver.query(cardUri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val qIdx = c.getColumnIndex("question_simple").let {
+                    if (it >= 0) it else c.getColumnIndex("question")
+                }
+                val q = if (qIdx >= 0) c.getString(qIdx) ?: "" else ""
+
+                val pureIdx = c.getColumnIndex("answer_pure")
+                var a = if (pureIdx >= 0) c.getString(pureIdx) ?: "" else ""
+                if (a.isBlank()) {
+                    val aIdx = c.getColumnIndex("answer_simple").let {
+                        if (it >= 0) it else c.getColumnIndex("answer")
+                    }
+                    val fullAnswer = if (aIdx >= 0) c.getString(aIdx) ?: "" else ""
+                    if (fullAnswer.isNotBlank()) {
+                        val splitRegex = Regex("<hr[^>]*id\\s*=\\s*[\"']?answer[\"']?[^>]*>", RegexOption.IGNORE_CASE)
+                        val parts = fullAnswer.split(splitRegex, limit = 2)
+                        a = if (parts.size >= 2) parts[1] else ""
+                    }
+                }
+
+                if (q.isNotBlank() || a.isNotBlank()) {
+                    return q to a
+                }
             }
         }
         return null

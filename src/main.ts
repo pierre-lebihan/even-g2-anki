@@ -124,6 +124,8 @@ function syncAutoAudio(): void {
   } else if (screen === 'answer' && card.backAudio?.length) {
     sendDebugLog(`auto-audio back: ${card.backAudio[0]}`);
     audioPlayer.playQueue(card.backAudio);
+  } else {
+    audioPlayer.stop();
   }
 }
 
@@ -272,8 +274,9 @@ function renderUI(): void {
   btnUndo.disabled = !store.canUndo();
   btnSuspend.disabled = screen !== 'question' && screen !== 'answer';
   btnReplayAudio.disabled =
-    (screen !== 'question' && screen !== 'answer') ||
-    !(currentCard?.frontAudio?.length || currentCard?.backAudio?.length);
+    (screen === 'question' && !currentCard?.frontAudio?.length) ||
+    (screen === 'answer' && !(currentCard?.backAudio?.length || currentCard?.frontAudio?.length)) ||
+    (screen !== 'question' && screen !== 'answer');
 
   renderQuickActions();
   syncAutoAudio();

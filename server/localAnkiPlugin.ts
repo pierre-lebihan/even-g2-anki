@@ -274,9 +274,8 @@ function queryLocalCards(deckId: string, limit: number): {
       const frontAudio = extractSounds(frontRaw);
       const backAudio = extractSounds(backRaw);
       const extraAudio = extractSounds(extraRaw);
-      if (extraAudio.length > 0) {
-        if (frontAudio.length === 0) frontAudio.push(...extraAudio);
-        if (backAudio.length === 0) backAudio.push(...extraAudio);
+      if (extraAudio.length > 0 && frontAudio.length === 0 && backAudio.length === 0) {
+        backAudio.push(...extraAudio);
       }
 
       const front = cleanAnkiHtml(frontRaw) || '(Recto vide)';
