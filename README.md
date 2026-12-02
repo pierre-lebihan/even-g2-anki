@@ -74,7 +74,9 @@ Requires **Node.js 22+** (uses built-in `node:sqlite` in Node 22.5+ / 24+).
 | **Suspend Card** | — | Suspend card | Suspend card | `Delete`, `P`, `Q` | `L2` |
 | **Replay Audio** | — | Replay front audio | Replay back audio | `V`, `T` | `R2` |
 
-*(Button `R` / `R1` and D-Pad `←` / `→` are intentionally left unbound to prevent accidental taps; glasses double-tap only exits a deck and the app.)*
+With the Android accessibility bridge, press the shoulder button **R** to hide or restore the display from any Anki screen. You can also hold **R2** for at least 0.6 seconds and release. A short press on **R2** replays audio.
+
+The left and right D-Pad directions are ignored. A double-tap on the glasses returns to the deck menu or exits the app.
 
 All keyboard / `K`-mode bindings can be customized live in the companion UI (*Personnaliser les touches (Mode K)*).
 

@@ -111,6 +111,7 @@ export class AnkiStore {
   private browseCursorHistory: number[] = [];
   private activeDeckId: string | null = null;
   private transientBanner: string | null = null;
+  private displaySleeping = false;
   private reviewedToday = 0;
   private lastReviewDate = todayKey();
   private undoStack: ReviewSnapshot[] = [];
@@ -174,6 +175,16 @@ export class AnkiStore {
     } catch {
       // Ignore quota errors
     }
+  }
+
+  isDisplaySleeping(): boolean {
+    return this.displaySleeping;
+  }
+
+  toggleDisplaySleep(): boolean {
+    this.displaySleeping = !this.displaySleeping;
+    this.emit();
+    return this.displaySleeping;
   }
 
   setTransientBanner(text: string | null): void {
@@ -324,6 +335,18 @@ export class AnkiStore {
     const id = this.activeQueueIds[this.activeCardIndex];
     if (!id) return undefined;
     return this.cards.find((c) => c.id === id);
+  }
+
+  getUpcomingCards(count: number = 5): Card[] {
+    if (this.screen !== 'question' && this.screen !== 'answer') return [];
+    const byId = new Map(this.cards.map((c) => [c.id, c]));
+    const out: Card[] = [];
+    const end = Math.min(this.activeQueueIds.length, this.activeCardIndex + count);
+    for (let i = this.activeCardIndex; i < end; i += 1) {
+      const card = byId.get(this.activeQueueIds[i]);
+      if (card) out.push(card);
+    }
+    return out;
   }
 
   getSessionProgress(): { current: number; total: number; remaining: number; reviewedToday: number } {
@@ -741,6 +764,10 @@ export class AnkiStore {
     const deck = this.getSelectedDeck();
     const now = Date.now();
 
+    if (this.displaySleeping) {
+      return { screen: this.screen, header: '', body: '', footer: '', blank: true };
+    }
+
     if (this.screen === 'decks') {
       const nodes = this.getVisibleTreeNodes();
       const cursor =
@@ -813,9 +840,36 @@ export class AnkiStore {
             : ' ▲'
         : '';
 
+    const imageUrl =
+      this.screen === 'question'
+        ? card.frontImages?.[0]
+        : (card.backImages?.[0] ?? card.frontImages?.[0]);
+
+    if (imageUrl) {
+      const isQuestion = this.screen === 'question';
+      const audioIcon = (isQuestion ? card.frontAudio?.length : card.backAudio?.length || card.frontAudio?.length)
+        ? ' 🔊'
+        : '';
+      const caption = isQuestion
+        ? truncateText(card.front, 180)
+        : [truncateText(card.front.replace(/\n+/g, ' / '), 50), '──────', truncateText(card.back, 220)]
+            .filter((part) => part.trim().length > 0)
+            .join('\n');
+      return {
+        screen: this.screen,
+        header: `${deckTitle}  •  ${remainingText}  •  ${isQuestion ? 'Recto' : 'Verso'}${audioIcon}`,
+        body: caption,
+        footer: isQuestion
+          ? '[A] Réponse  [L] Préc.  [−] Paquets'
+          : `[B] ${formatNextInterval(card, 'again', now)}  [Y] ${formatNextInterval(card, 'hard', now)}  [A] ${formatNextInterval(card, 'good', now)}  [X] ${formatNextInterval(card, 'easy', now)}`,
+        imageUrl,
+        imageCaption: caption,
+      };
+    }
+
     if (this.screen === 'question') {
       const audioIcon = card.frontAudio?.length ? ' 🔊' : '';
-      const useBitmap = needsBitmapRender(card.front, card.isItalic);
+      const useBitmap = needsBitmapRender(card.front, card.frontItalic);
       return {
         screen: 'question',
         header: `${deckTitle}  •  ${remainingText}  •  Recto${scrollHint}${audioIcon}`,
@@ -826,7 +880,7 @@ export class AnkiStore {
             : '[A] Réponse  [L] Préc.  [−] Paquets',
         useBitmap,
         bitmapText: useBitmap ? truncateText(card.front, 120) : undefined,
-        bitmapItalic: Boolean(card.isItalic),
+        bitmapItalic: Boolean(card.frontItalic),
       };
     }
 
@@ -836,7 +890,7 @@ export class AnkiStore {
     const tGood = formatNextInterval(card, 'good', now);
     const tEasy = formatNextInterval(card, 'easy', now);
     const audioIcon = card.backAudio?.length || card.frontAudio?.length ? ' 🔊' : '';
-    const useBitmap = needsBitmapRender(card.back, card.isItalic);
+    const useBitmap = needsBitmapRender(card.back, card.backItalic);
     const combinedBitmap =
       card.front.length <= 24 && card.back.length <= 40
         ? `${card.front}\n${card.back}`
@@ -849,7 +903,7 @@ export class AnkiStore {
       footer: `[B] ${tAgain}  [Y] ${tHard}  [A] ${tGood}  [X] ${tEasy}`,
       useBitmap,
       bitmapText: useBitmap ? combinedBitmap : undefined,
-      bitmapItalic: Boolean(card.isItalic),
+      bitmapItalic: Boolean(card.backItalic),
     };
   }
 }

@@ -21,6 +21,10 @@ interface LocalAnkiCard {
   back: string;
   frontAudio?: string[];
   backAudio?: string[];
+  frontImages?: string[];
+  backImages?: string[];
+  frontItalic?: boolean;
+  backItalic?: boolean;
   isItalic?: boolean;
   noteId?: number;
   cardOrd?: number;
@@ -60,7 +64,37 @@ const MIME_TYPES: Record<string, string> = {
   '.opus': 'audio/opus',
   '.webm': 'audio/webm',
   '.flac': 'audio/flac',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
 };
+
+const IMG_TAG_RE = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
+
+function extractImages(raw: string): string[] {
+  const urls: string[] = [];
+  const re = new RegExp(IMG_TAG_RE.source, 'gi');
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(raw)) !== null) {
+    const src = (match[1] || match[2] || match[3] || '').trim();
+    if (!src || /^data:/i.test(src)) continue;
+    if (/^https?:\/\//i.test(src)) {
+      urls.push(src);
+      continue;
+    }
+    let name = src;
+    try {
+      name = decodeURIComponent(src);
+    } catch {
+      // keep raw
+    }
+    urls.push(`/api/local-anki/media/${encodeURIComponent(path.basename(name))}`);
+  }
+  return [...new Set(urls)];
+}
 
 const SNAPSHOT_DIR = path.join(os.tmpdir(), 'even-g2-anki-snap');
 const SNAPSHOT_TTL_MS = 15_000;
@@ -328,13 +362,12 @@ function queryLocalCards(deckId: string, limit: number): {
         backAudio.push(...extraAudio);
       }
 
-      const front = cleanAnkiHtml(frontRaw) || '(Recto vide)';
+      const frontImages = extractImages(frontRaw);
+      const backImages = extractImages(backRaw).filter((u) => !frontImages.includes(u));
+      const front = cleanAnkiHtml(frontRaw) || (frontImages.length > 0 ? '?' : '(Recto vide)');
       const back = cleanAnkiHtml(backRaw) || '(Verso vide)';
-      const isItalic =
-        hasItalicMarkup(frontRaw) ||
-        hasItalicMarkup(backRaw) ||
-        /\(cursive\)/i.test(front) ||
-        /\(cursive\)/i.test(back);
+      const frontItalic = hasItalicMarkup(frontRaw);
+      const backItalic = hasItalicMarkup(backRaw);
 
       const factor = Number(row.factor ?? 0);
       return {
@@ -344,7 +377,10 @@ function queryLocalCards(deckId: string, limit: number): {
         back,
         frontAudio: frontAudio.length > 0 ? frontAudio : undefined,
         backAudio: backAudio.length > 0 ? backAudio : undefined,
-        isItalic: isItalic || undefined,
+        frontItalic: frontItalic || undefined,
+        backItalic: backItalic || undefined,
+        frontImages: frontImages.length > 0 ? frontImages : undefined,
+        backImages: backImages.length > 0 ? backImages : undefined,
         noteId: Number(row.nid),
         cardOrd,
         reps: Number(row.reps ?? 0),

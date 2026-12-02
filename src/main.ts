@@ -13,7 +13,7 @@ import { formatNextInterval } from './anki/sm2';
 import { AnkiStore } from './anki/store';
 import { CardAudioPlayer } from './audio/player';
 import { G2Bridge } from './g2/bridge';
-import { renderTextToG2Png } from './g2/glyphRenderer';
+import { prefetchCardsForG2, renderImageUrlToG2Png, renderTextToG2Png } from './g2/glyphRenderer';
 import {
   ACTION_LABELS,
   InputController,
@@ -174,6 +174,7 @@ function replayCurrentCardAudio(): void {
 
 let lastAutoAudioKey = '';
 function syncAutoAudio(): void {
+  if (store.isDisplaySleeping()) return;
   const screen = store.getScreen();
   const card = store.getCurrentCard();
   if (!card || (screen !== 'question' && screen !== 'answer')) {
@@ -205,6 +206,21 @@ function handleAction(event: InputEvent): void {
 
   const screen = store.getScreen();
   const action = event.action;
+
+  if (action === 'toggleDisplay') {
+    const sleeping = store.toggleDisplaySleep();
+    if (sleeping) {
+      audioPlayer.stop();
+    } else {
+      lastAutoAudioKey = '';
+    }
+    return;
+  }
+
+  // While the glasses display is asleep, ignore every other button to avoid accidental ratings
+  if (store.isDisplaySleeping()) {
+    return;
+  }
 
   if (action === 'sync') {
     void runSync(true);
@@ -372,7 +388,32 @@ function renderUI(): void {
   hudFooter.textContent = payload.footer;
 
   const seq = ++previewRenderSeq;
-  if (payload.useBitmap && payload.bitmapText) {
+  if (payload.blank) {
+    hudHeader.textContent = '💤 Affichage en veille';
+    hudFooter.textContent = '[★ / R1] Rallumer';
+    hudBody.textContent = '';
+  } else if (payload.imageUrl) {
+    hudBody.textContent = `Chargement…\n${payload.imageCaption ?? payload.body}`;
+    const imageUrl = payload.imageUrl;
+    void renderImageUrlToG2Png(imageUrl)
+      .then(({ dataUrl }) => {
+        if (seq !== previewRenderSeq || !dataUrl) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'hud-photo-wrap';
+        const img = document.createElement('img');
+        img.className = 'hud-photo';
+        img.src = dataUrl;
+        img.alt = 'Image de la carte';
+        const caption = document.createElement('div');
+        caption.className = 'hud-photo-caption';
+        caption.textContent = payload.imageCaption ?? payload.body;
+        wrap.append(img, caption);
+        hudBody.replaceChildren(wrap);
+      })
+      .catch((err: unknown) => {
+        sendDebugLog(`image KO ${imageUrl}: ${String(err)}`);
+      });
+  } else if (payload.useBitmap && payload.bitmapText) {
     hudBody.textContent = payload.bitmapText;
     void renderTextToG2Png(payload.bitmapText, { italic: payload.bitmapItalic }).then(
       ({ dataUrl }) => {
@@ -411,6 +452,7 @@ function renderUI(): void {
 
   renderQuickActions();
   syncAutoAudio();
+  prefetchCardsForG2(store.getUpcomingCards(5));
   void g2.render(payload);
 }
 

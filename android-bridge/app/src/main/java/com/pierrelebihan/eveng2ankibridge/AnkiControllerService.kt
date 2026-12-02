@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class AnkiControllerService : AccessibilityService() {
 
     companion object {
+        private const val DISPLAY_HOLD_MS = 600L
+
         val isConnected = AtomicBoolean(false)
 
         @Volatile
@@ -94,8 +96,21 @@ class AnkiControllerService : AccessibilityService() {
             // Replay audio (R2)
             KeyEvent.KEYCODE_V to ("replayAudio" to "V"),
             KeyEvent.KEYCODE_T to ("replayAudio" to "T"),
+            KeyEvent.KEYCODE_R to ("replayAudio" to "R2 (K)"),
             KeyEvent.KEYCODE_BUTTON_R2 to ("replayAudio" to "R2"),
+            // Toggle glasses display sleep (★ / R1 / Mode)
+            KeyEvent.KEYCODE_BUTTON_R1 to ("toggleDisplay" to "R1"),
+            KeyEvent.KEYCODE_M to ("toggleDisplay" to "M"),
+            KeyEvent.KEYCODE_BUTTON_MODE to ("toggleDisplay" to "★ / Mode"),
+            KeyEvent.KEYCODE_BUTTON_THUMBL to ("toggleDisplay" to "L3"),
+            KeyEvent.KEYCODE_BUTTON_THUMBR to ("toggleDisplay" to "R3"),
+            KeyEvent.KEYCODE_BUTTON_C to ("toggleDisplay" to "C (Gamepad)"),
+            KeyEvent.KEYCODE_BUTTON_Z to ("toggleDisplay" to "Z (Gamepad)"),
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE to ("toggleDisplay" to "Play/Pause"),
         )
+
+        @Volatile
+        var lastUnmappedKey: String = ""
     }
 
     override fun onServiceConnected() {
@@ -132,7 +147,25 @@ class AnkiControllerService : AccessibilityService() {
         if (event.keyCode in IGNORED_DPAD_KEYS) {
             return true
         }
-        val mapped = KEY_MAP[event.keyCode] ?: return false
+        val mapped = KEY_MAP[event.keyCode]
+        if (mapped == null) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                lastUnmappedKey = "${KeyEvent.keyCodeToString(event.keyCode)} (${event.keyCode}) from ${event.device?.name ?: "?"}"
+                android.util.Log.i("EvenG2AnkiKeys", "Unmapped key: $lastUnmappedKey")
+            }
+            return false
+        }
+        // Decide on release so a held R2 toggles the display without replaying audio first.
+        if (mapped.first == "replayAudio") {
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                if (event.eventTime - event.downTime >= DISPLAY_HOLD_MS) {
+                    AnkiBridgeService.pushControllerAction("toggleDisplay", "R2 (appui long)")
+                } else {
+                    AnkiBridgeService.pushControllerAction(mapped.first, mapped.second)
+                }
+            }
+            return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             AnkiBridgeService.pushControllerAction(mapped.first, mapped.second)
         }

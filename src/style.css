@@ -366,3 +366,25 @@ body {
   color: var(--accent);
   font-family: var(--font-mono);
 }
+
+.hud-photo-wrap {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hud-photo {
+  width: 50%;
+  max-width: 288px;
+  aspect-ratio: 2 / 1;
+  object-fit: contain;
+  mix-blend-mode: screen;
+  filter: sepia(1) hue-rotate(85deg) saturate(6) brightness(1.05);
+}
+
+.hud-photo-caption {
+  flex: 1;
+  white-space: pre-wrap;
+  font-size: 0.85em;
+}

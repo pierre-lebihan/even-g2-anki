@@ -14,7 +14,8 @@ export type ControllerAction =
   | 'decks'
   | 'sync'
   | 'suspend'
-  | 'replayAudio';
+  | 'replayAudio'
+  | 'toggleDisplay';
 
 export type KeyBindings = Record<ControllerAction, string[]>;
 
@@ -25,6 +26,10 @@ export interface Card {
   back: string;
   frontAudio?: string[];
   backAudio?: string[];
+  frontImages?: string[];
+  backImages?: string[];
+  frontItalic?: boolean;
+  backItalic?: boolean;
   isItalic?: boolean;
   suspended?: boolean;
   tags?: string[];
@@ -69,4 +74,10 @@ export interface G2ViewPayload {
   useBitmap?: boolean;
   bitmapText?: string;
   bitmapItalic?: boolean;
+  /** Card image (flag, map…) to render in the G2 image container */
+  imageUrl?: string;
+  /** Short text shown next to the image */
+  imageCaption?: string;
+  /** Display sleeping: glasses show nothing */
+  blank?: boolean;
 }

@@ -15,6 +15,7 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   sync: ['KeyO', 'F5'],
   suspend: ['Delete', 'KeyP', 'KeyQ'],
   replayAudio: ['KeyV', 'KeyT'],
+  toggleDisplay: ['KeyM', 'KeyR', 'F8'],
 };
 
 export const ACTION_LABELS: Record<ControllerAction, string> = {
@@ -30,6 +31,7 @@ export const ACTION_LABELS: Record<ControllerAction, string> = {
   sync: 'Synchroniser AnkiDroid (+)',
   suspend: 'Suspendre la carte (L2 / Suppr)',
   replayAudio: 'Rejouer le son (R2 / V)',
+  toggleDisplay: 'Éteindre / rallumer l’affichage (★ / R1)',
 };
 
 export type InputSource = 'keyboard' | 'gamepad' | 'virtual' | 'glasses' | 'native';
@@ -54,11 +56,13 @@ const GAMEPAD_BUTTON_MAP: Array<[number, ControllerAction, string]> = [
   [3, 'hard', 'Y'],
   [4, 'undo', 'L1'],
   [6, 'suspend', 'L2'],
+  [5, 'toggleDisplay', 'R1'],
   [7, 'replayAudio', 'R2'],
   [8, 'decks', 'Select (−)'],
   [9, 'sync', 'Start (+)'],
   [12, 'up', 'D-Pad ↑'],
   [13, 'down', 'D-Pad ↓'],
+  [16, 'toggleDisplay', '★ / Home'],
 ];
 
 function cloneDefaultBindings(): KeyBindings {
@@ -75,6 +79,7 @@ function cloneDefaultBindings(): KeyBindings {
     sync: [...DEFAULT_KEY_BINDINGS.sync],
     suspend: [...DEFAULT_KEY_BINDINGS.suspend],
     replayAudio: [...DEFAULT_KEY_BINDINGS.replayAudio],
+    toggleDisplay: [...DEFAULT_KEY_BINDINGS.toggleDisplay],
   };
 }
 

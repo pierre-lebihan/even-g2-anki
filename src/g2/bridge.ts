@@ -12,7 +12,14 @@ import {
   waitForEvenAppBridge,
 } from '@evenrealities/even_hub_sdk';
 import type { ControllerAction, G2ViewPayload } from '../types';
-import { G2_IMAGE_HEIGHT, G2_IMAGE_WIDTH, renderTextToG2Png } from './glyphRenderer';
+import {
+  G2_IMAGE_HEIGHT,
+  G2_IMAGE_WIDTH,
+  G2_PHOTO_HEIGHT,
+  G2_PHOTO_WIDTH,
+  renderImageUrlToG2Png,
+  renderTextToG2Png,
+} from './glyphRenderer';
 
 export type G2ConnectionMode = 'connecting' | 'connected' | 'standalone';
 
@@ -75,11 +82,17 @@ function buildTextContainers(payload: G2ViewPayload): TextContainerProperty[] {
   ];
 }
 
-function buildBitmapLayout(payload: G2ViewPayload): {
+type LayoutMode = 'text' | 'image' | 'photo' | 'blank';
+
+interface PageLayout {
+  containerTotalNum: number;
   textObject: TextContainerProperty[];
-  imageObject: ImageContainerProperty[];
-} {
+  imageObject?: ImageContainerProperty[];
+}
+
+function buildBitmapLayout(payload: G2ViewPayload): PageLayout {
   return {
+    containerTotalNum: 3,
     textObject: [
       new TextContainerProperty({
         xPosition: 16,
@@ -117,10 +130,117 @@ function buildBitmapLayout(payload: G2ViewPayload): {
   };
 }
 
+/** Card picture (flag/map) on the left, caption text on the right. */
+function buildPhotoLayout(payload: G2ViewPayload): PageLayout {
+  return {
+    containerTotalNum: 4,
+    textObject: [
+      new TextContainerProperty({
+        xPosition: 16,
+        yPosition: 8,
+        width: 544,
+        height: 34,
+        containerID: CONTAINER_HEADER.id,
+        containerName: CONTAINER_HEADER.name,
+        content: payload.header,
+        textColor: 2,
+        isEventCapture: 0,
+      }),
+      new TextContainerProperty({
+        xPosition: 16 + G2_PHOTO_WIDTH + 8,
+        yPosition: 46,
+        width: 576 - 16 - (16 + G2_PHOTO_WIDTH + 8),
+        height: 194,
+        borderWidth: 1,
+        borderColor: 2,
+        borderRadius: 6,
+        paddingLength: 8,
+        containerID: CONTAINER_BODY.id,
+        containerName: CONTAINER_BODY.name,
+        content: payload.imageCaption ?? payload.body,
+        textColor: 4,
+        isEventCapture: 1,
+      }),
+      new TextContainerProperty({
+        xPosition: 16,
+        yPosition: 246,
+        width: 544,
+        height: 34,
+        containerID: CONTAINER_FOOTER.id,
+        containerName: CONTAINER_FOOTER.name,
+        content: payload.footer,
+        textColor: 2,
+        isEventCapture: 0,
+      }),
+    ],
+    imageObject: [
+      new ImageContainerProperty({
+        xPosition: 16,
+        yPosition: 46 + Math.round((194 - G2_PHOTO_HEIGHT) / 2),
+        width: G2_PHOTO_WIDTH,
+        height: G2_PHOTO_HEIGHT,
+        containerID: CONTAINER_IMAGE.id,
+        containerName: CONTAINER_IMAGE.name,
+      }),
+    ],
+  };
+}
+
+/** Display sleeping: a single empty, borderless container (black = transparent on G2). */
+function buildBlankLayout(): PageLayout {
+  return {
+    containerTotalNum: 1,
+    textObject: [
+      new TextContainerProperty({
+        xPosition: 0,
+        yPosition: 0,
+        width: 576,
+        height: 288,
+        containerID: CONTAINER_BODY.id,
+        containerName: CONTAINER_BODY.name,
+        content: ' ',
+        textColor: 0,
+        isEventCapture: 1,
+      }),
+    ],
+  };
+}
+
+function buildTextLayout(payload: G2ViewPayload): PageLayout {
+  return { containerTotalNum: 3, textObject: buildTextContainers(payload) };
+}
+
+function layoutModeFor(payload: G2ViewPayload): LayoutMode {
+  if (payload.blank) return 'blank';
+  if (payload.imageUrl) return 'photo';
+  if (payload.useBitmap && payload.bitmapText) return 'image';
+  return 'text';
+}
+
+function buildLayout(mode: LayoutMode, payload: G2ViewPayload): PageLayout {
+  switch (mode) {
+    case 'blank':
+      return buildBlankLayout();
+    case 'photo':
+      return buildPhotoLayout(payload);
+    case 'image':
+      return buildBitmapLayout(payload);
+    default:
+      return buildTextLayout(payload);
+  }
+}
+
+function loadingHeaderFor(header: string): string {
+  const short = header.length > 26 ? `${header.slice(0, 25).trimEnd()}…` : header;
+  return short ? `Chargement…  •  ${short}` : 'Chargement…';
+}
+
 export class G2Bridge {
   private bridge: EvenAppBridge | null = null;
   private startupCreated = false;
-  private currentLayoutMode: 'text' | 'image' = 'text';
+  private currentLayoutMode: LayoutMode = 'text';
+  private lastPhotoUrl: string | null = null;
+  private lastBitmapKey: string | null = null;
   private status: G2BridgeStatus = {
     mode: 'connecting',
     message: 'Connexion au pont Even Hub…',
@@ -190,22 +310,27 @@ export class G2Bridge {
       });
 
       const startPayload = this.lastPayload ?? initialPayload;
-      const wantBitmap = Boolean(startPayload.useBitmap && startPayload.bitmapText);
-      const startupResult = wantBitmap
-        ? await this.createBitmapStartup(bridge, startPayload)
-        : await bridge.createStartUpPageContainer(
-            new CreateStartUpPageContainer({
-              containerTotalNum: 3,
-              textObject: buildTextContainers(startPayload),
-            }),
-          );
+      const startMode = layoutModeFor(startPayload);
+      const startNeedsImage = this.needsImageTransfer(startMode, startPayload, true);
+      const startLayout = buildLayout(
+        startMode,
+        startNeedsImage ? { ...startPayload, header: loadingHeaderFor(startPayload.header) } : startPayload,
+      );
+      const startupResult = await bridge.createStartUpPageContainer(
+        new CreateStartUpPageContainer({
+          containerTotalNum: startLayout.containerTotalNum,
+          textObject: startLayout.textObject,
+          imageObject: startLayout.imageObject,
+        }),
+      );
 
       if (startupResult === StartUpPageCreateResult.success) {
         this.startupCreated = true;
-        this.currentLayoutMode = wantBitmap ? 'image' : 'text';
+        this.currentLayoutMode = startMode;
         this.setStatus('connected', 'Connecté au pont Even Hub (G2 / Simulateur)');
-        if (wantBitmap && startPayload.bitmapText) {
-          await this.pushBitmapData(bridge, startPayload.bitmapText, startPayload.bitmapItalic);
+        if (startNeedsImage) {
+          await this.pushImageForMode(bridge, startMode, startPayload);
+          await this.restoreHeaderAfterImage(bridge, startPayload.header);
         }
         if (this.lastPayload && this.lastPayload !== startPayload) {
           await this.render(this.lastPayload);
@@ -220,29 +345,64 @@ export class G2Bridge {
     }
   }
 
-  private async createBitmapStartup(
-    bridge: EvenAppBridge,
+  private bitmapKeyFor(payload: G2ViewPayload): string | null {
+    if (!payload.bitmapText) return null;
+    return `${payload.bitmapItalic ? 'i' : 'n'}:${payload.bitmapText}`;
+  }
+
+  private needsImageTransfer(
+    mode: LayoutMode,
     payload: G2ViewPayload,
-  ): Promise<StartUpPageCreateResult> {
-    const layout = buildBitmapLayout(payload);
-    return bridge.createStartUpPageContainer(
-      new CreateStartUpPageContainer({
-        containerTotalNum: 3,
-        textObject: layout.textObject,
-        imageObject: layout.imageObject,
+    forceFresh: boolean,
+  ): boolean {
+    if (mode === 'photo' && payload.imageUrl) {
+      return forceFresh || payload.imageUrl !== this.lastPhotoUrl;
+    }
+    if (mode === 'image' && payload.bitmapText) {
+      return forceFresh || this.bitmapKeyFor(payload) !== this.lastBitmapKey;
+    }
+    return false;
+  }
+
+  private async restoreHeaderAfterImage(bridge: EvenAppBridge, header: string): Promise<void> {
+    if (this.pendingPayload) return;
+    await bridge.textContainerUpgrade(
+      new TextContainerUpgrade({
+        containerID: CONTAINER_HEADER.id,
+        containerName: CONTAINER_HEADER.name,
+        content: header,
       }),
     );
   }
 
-  private async pushBitmapData(
+  private async pushImageForMode(
     bridge: EvenAppBridge,
-    text: string,
-    italic?: boolean,
+    mode: LayoutMode,
+    payload: G2ViewPayload,
   ): Promise<void> {
-    const { pngBytes } = await renderTextToG2Png(text, { italic });
-    if (pngBytes.length === 0) return;
+    if (mode === 'image' && payload.bitmapText) {
+      await this.pushBitmapData(bridge, payload.bitmapText, payload.bitmapItalic);
+    } else if (mode === 'photo' && payload.imageUrl) {
+      await this.pushPhotoData(bridge, payload.imageUrl);
+    }
+    if (mode !== 'photo') {
+      this.lastPhotoUrl = null;
+    }
+    if (mode !== 'image') {
+      this.lastBitmapKey = null;
+    }
+  }
 
+  private async pushPhotoData(bridge: EvenAppBridge, url: string): Promise<void> {
+    let pngBytes: Uint8Array;
+    try {
+      ({ pngBytes } = await renderImageUrlToG2Png(url));
+    } catch {
+      return;
+    }
+    if (pngBytes.length === 0 || this.pendingPayload) return;
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (this.pendingPayload) return;
       const res = await bridge.updateImageRawData(
         new ImageRawDataUpdate({
           containerID: CONTAINER_IMAGE.id,
@@ -251,6 +411,32 @@ export class G2Bridge {
         }),
       );
       if (ImageRawDataUpdateResult.isSuccess(res)) {
+        this.lastPhotoUrl = url;
+        return;
+      }
+    }
+  }
+
+  private async pushBitmapData(
+    bridge: EvenAppBridge,
+    text: string,
+    italic?: boolean,
+  ): Promise<void> {
+    const { pngBytes } = await renderTextToG2Png(text, { italic });
+    if (pngBytes.length === 0 || this.pendingPayload) return;
+
+    const key = `${italic ? 'i' : 'n'}:${text}`;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (this.pendingPayload) return;
+      const res = await bridge.updateImageRawData(
+        new ImageRawDataUpdate({
+          containerID: CONTAINER_IMAGE.id,
+          containerName: CONTAINER_IMAGE.name,
+          imageData: pngBytes,
+        }),
+      );
+      if (ImageRawDataUpdateResult.isSuccess(res)) {
+        this.lastBitmapKey = key;
         return;
       }
     }
@@ -284,112 +470,106 @@ export class G2Bridge {
     if (!this.bridge || this.status.mode !== 'connected') {
       return;
     }
-
-    const wantBitmap = Boolean(payload.useBitmap && payload.bitmapText);
+    const bridge = this.bridge;
+    const mode = layoutModeFor(payload);
 
     try {
       if (!this.startupCreated) {
-        const result = wantBitmap
-          ? await this.createBitmapStartup(this.bridge, payload)
-          : await this.bridge.createStartUpPageContainer(
-              new CreateStartUpPageContainer({
-                containerTotalNum: 3,
-                textObject: buildTextContainers(payload),
-              }),
-            );
+        const needsImage = this.needsImageTransfer(mode, payload, true);
+        const layout = buildLayout(
+          mode,
+          needsImage ? { ...payload, header: loadingHeaderFor(payload.header) } : payload,
+        );
+        const result = await bridge.createStartUpPageContainer(
+          new CreateStartUpPageContainer({
+            containerTotalNum: layout.containerTotalNum,
+            textObject: layout.textObject,
+            imageObject: layout.imageObject,
+          }),
+        );
         this.startupCreated = result === StartUpPageCreateResult.success;
-        this.currentLayoutMode = wantBitmap ? 'image' : 'text';
-        if (this.startupCreated && wantBitmap && payload.bitmapText) {
-          await this.pushBitmapData(this.bridge, payload.bitmapText, payload.bitmapItalic);
+        this.currentLayoutMode = mode;
+        if (this.startupCreated && needsImage) {
+          await this.pushImageForMode(bridge, mode, payload);
+          await this.restoreHeaderAfterImage(bridge, payload.header);
         }
         return;
       }
 
-      if (wantBitmap && payload.bitmapText) {
-        if (this.currentLayoutMode !== 'image') {
-          const layout = buildBitmapLayout(payload);
-          const rebuilt = await this.bridge.rebuildPageContainer(
-            new RebuildPageContainer({
-              containerTotalNum: 3,
-              textObject: layout.textObject,
-              imageObject: layout.imageObject,
-            }),
-          );
-          if (rebuilt) {
-            this.currentLayoutMode = 'image';
-          }
-        } else {
-          const okHeader = await this.bridge.textContainerUpgrade(
-            new TextContainerUpgrade({
-              containerID: CONTAINER_HEADER.id,
-              containerName: CONTAINER_HEADER.name,
-              content: payload.header,
-            }),
-          );
-          const okFooter = await this.bridge.textContainerUpgrade(
-            new TextContainerUpgrade({
-              containerID: CONTAINER_FOOTER.id,
-              containerName: CONTAINER_FOOTER.name,
-              content: payload.footer,
-            }),
-          );
-          if (!okHeader || !okFooter) {
-            const layout = buildBitmapLayout(payload);
-            await this.bridge.rebuildPageContainer(
-              new RebuildPageContainer({
-                containerTotalNum: 3,
-                textObject: layout.textObject,
-                imageObject: layout.imageObject,
-              }),
-            );
-          }
-        }
-        await this.pushBitmapData(this.bridge, payload.bitmapText, payload.bitmapItalic);
-        return;
-      }
-
-      if (this.currentLayoutMode !== 'text') {
-        const rebuilt = await this.bridge.rebuildPageContainer(
+      if (this.currentLayoutMode !== mode) {
+        const needsImage = this.needsImageTransfer(mode, payload, true);
+        const layout = buildLayout(
+          mode,
+          needsImage ? { ...payload, header: loadingHeaderFor(payload.header) } : payload,
+        );
+        const rebuilt = await bridge.rebuildPageContainer(
           new RebuildPageContainer({
-            containerTotalNum: 3,
-            textObject: buildTextContainers(payload),
+            containerTotalNum: layout.containerTotalNum,
+            textObject: layout.textObject,
+            imageObject: layout.imageObject,
           }),
         );
         if (rebuilt) {
-          this.currentLayoutMode = 'text';
+          this.currentLayoutMode = mode;
+        }
+        this.lastPhotoUrl = null;
+        this.lastBitmapKey = null;
+        if (needsImage) {
+          await this.pushImageForMode(bridge, mode, payload);
+          await this.restoreHeaderAfterImage(bridge, payload.header);
         }
         return;
       }
 
-      const okHeader = await this.bridge.textContainerUpgrade(
-        new TextContainerUpgrade({
-          containerID: CONTAINER_HEADER.id,
-          containerName: CONTAINER_HEADER.name,
-          content: payload.header,
-        }),
-      );
-      const okBody = await this.bridge.textContainerUpgrade(
-        new TextContainerUpgrade({
-          containerID: CONTAINER_BODY.id,
-          containerName: CONTAINER_BODY.name,
-          content: payload.body,
-        }),
-      );
-      const okFooter = await this.bridge.textContainerUpgrade(
-        new TextContainerUpgrade({
-          containerID: CONTAINER_FOOTER.id,
-          containerName: CONTAINER_FOOTER.name,
-          content: payload.footer,
-        }),
-      );
+      if (mode === 'blank') {
+        return;
+      }
 
-      if (!okHeader || !okBody || !okFooter) {
-        await this.bridge.rebuildPageContainer(
-          new RebuildPageContainer({
-            containerTotalNum: 3,
-            textObject: buildTextContainers(payload),
+      const willPushImage = this.needsImageTransfer(mode, payload, false);
+      const headerContent = willPushImage ? loadingHeaderFor(payload.header) : payload.header;
+
+      const upgrades: Array<{ id: number; name: string; content: string }> = [
+        { ...CONTAINER_HEADER, content: headerContent },
+        { ...CONTAINER_FOOTER, content: payload.footer },
+      ];
+      if (mode === 'text') {
+        upgrades.push({ ...CONTAINER_BODY, content: payload.body });
+      } else if (mode === 'photo') {
+        upgrades.push({ ...CONTAINER_BODY, content: payload.imageCaption ?? payload.body });
+      }
+
+      let allOk = true;
+      for (const up of upgrades) {
+        const ok = await bridge.textContainerUpgrade(
+          new TextContainerUpgrade({
+            containerID: up.id,
+            containerName: up.name,
+            content: up.content,
           }),
         );
+        allOk = allOk && Boolean(ok);
+      }
+
+      let needsImage = willPushImage;
+      if (!allOk) {
+        needsImage = this.needsImageTransfer(mode, payload, true);
+        const layout = buildLayout(
+          mode,
+          needsImage ? { ...payload, header: loadingHeaderFor(payload.header) } : payload,
+        );
+        await bridge.rebuildPageContainer(
+          new RebuildPageContainer({
+            containerTotalNum: layout.containerTotalNum,
+            textObject: layout.textObject,
+            imageObject: layout.imageObject,
+          }),
+        );
+        this.lastPhotoUrl = null;
+        this.lastBitmapKey = null;
+      }
+      if (needsImage) {
+        await this.pushImageForMode(bridge, mode, payload);
+        await this.restoreHeaderAfterImage(bridge, payload.header);
       }
     } catch {
       // Keep companion UI working even if bridge disconnects
@@ -402,6 +582,8 @@ export class G2Bridge {
       this.unsubscribeHub = null;
     }
     this.startupCreated = false;
+    this.lastPhotoUrl = null;
+    this.lastBitmapKey = null;
     this.bridge = null;
     this.setStatus('connecting', 'Reconnexion au pont Even Hub…');
     if (this.lastPayload) {

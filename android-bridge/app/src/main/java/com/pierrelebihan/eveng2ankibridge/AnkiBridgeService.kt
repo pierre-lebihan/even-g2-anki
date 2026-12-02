@@ -82,7 +82,22 @@ class AnkiBridgeService : Service() {
             ".aac" to "audio/aac",
             ".opus" to "audio/opus",
             ".webm" to "audio/webm",
-            ".flac" to "audio/flac"
+            ".flac" to "audio/flac",
+            ".png" to "image/png",
+            ".jpg" to "image/jpeg",
+            ".jpeg" to "image/jpeg",
+            ".gif" to "image/gif",
+            ".webp" to "image/webp",
+            ".svg" to "image/svg+xml",
+            ".bmp" to "image/bmp"
+        )
+        private val IMG_REGEX = Regex(
+            """<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""",
+            RegexOption.IGNORE_CASE
+        )
+        private val ANSWER_HR_REGEX = Regex(
+            "<hr[^>]*id\\s*=\\s*[\"']?answer[\"']?[^>]*>",
+            RegexOption.IGNORE_CASE
         )
     }
 
@@ -174,7 +189,13 @@ class AnkiBridgeService : Service() {
                 serverSocket = socket
                 while (isRunning.get() && !socket.isClosed) {
                     val client = socket.accept()
-                    pool.execute { handleClient(client) }
+                    pool.execute {
+                        try {
+                            handleClient(client)
+                        } catch (_: IOException) {
+                            // The client can disconnect while a request or response is in flight.
+                        }
+                    }
                 }
             } catch (_: Exception) {
                 isRunning.set(false)
@@ -234,6 +255,25 @@ class AnkiBridgeService : Service() {
                     (method == "GET" || method == "HEAD") && path == "/api/local-anki/debug" -> {
                         val json = queryDebugJson()
                         sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", if (method == "HEAD") "" else json)
+                    }
+
+                    (method == "GET" || method == "HEAD") && path == "/api/local-anki/debug-card" -> {
+                        val params = parseQueryParams(query)
+                        val noteId = params["noteId"]?.toLongOrNull() ?: -1L
+                        val ord = params["ord"]?.toIntOrNull() ?: 0
+                        val out = JSONObject()
+                        contentResolver.query(
+                            Uri.parse("content://com.ichi2.anki.flashcards/notes/$noteId/cards/$ord"),
+                            null, null, null, null
+                        )?.use { c ->
+                            if (c.moveToFirst()) {
+                                for (i in 0 until c.columnCount) {
+                                    out.put(c.getColumnName(i), try { c.getString(i) } catch (_: Exception) { null })
+                                }
+                            }
+                        }
+                        out.put("flds", queryNoteFields(noteId))
+                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", out.toString())
                     }
 
                     (method == "GET" || method == "HEAD") && path == "/api/local-anki/cards" -> {
@@ -326,6 +366,8 @@ class AnkiBridgeService : Service() {
                         sendJsonError(output, 404, "Route inconnue")
                     }
                 }
+            } catch (io: IOException) {
+                throw io
             } catch (sec: SecurityException) {
                 sendJsonError(output, 403, "Permission AnkiDroid manquante: ${sec.message}")
             } catch (e: Exception) {
@@ -381,6 +423,7 @@ class AnkiBridgeService : Service() {
             return JSONObject()
                 .put("seq", latestSeq)
                 .put("accessibilityEnabled", AnkiControllerService.isConnected.get())
+                .put("lastUnmappedKey", AnkiControllerService.lastUnmappedKey)
                 .put("events", eventsArr)
                 .toString()
         }
@@ -542,6 +585,7 @@ class AnkiBridgeService : Service() {
 
                 var frontRaw = ""
                 var backRaw = ""
+                var usedRendered = false
                 var extraRaw = ""
 
                 if (fields.isNotEmpty()) {
@@ -561,6 +605,22 @@ class AnkiBridgeService : Service() {
                 }
 
                 val renderedSides = queryRenderedCardSides(noteId, cardOrd)
+                // Multi-field / multi-template notes (Ultimate Geography, Départements, US States…):
+                // the raw fields[0]/fields[1] mapping is wrong, use AnkiDroid's rendered card instead.
+                if (renderedSides != null && (fields.size > 2 || cardOrd > 1 || fields.isEmpty())) {
+                    val rFront = renderedSides.first
+                    val rBack = renderedSides.second
+                    if (cleanAnkiHtml(rFront).isNotBlank() || extractImages(rFront).isNotEmpty()) {
+                        frontRaw = rFront
+                        backRaw = rBack
+                        usedRendered = true
+                    }
+                }
+                val frontImages = (renderedSides?.first?.let { extractImages(it) } ?: emptyList())
+                    .ifEmpty { extractImages(frontRaw) }.distinct()
+                val backImages = (renderedSides?.second?.let { extractImages(it) } ?: emptyList())
+                    .ifEmpty { extractImages(backRaw) }.distinct()
+                    .filter { it !in frontImages }
                 val renderedFrontAudio = renderedSides?.first?.let { extractSounds(it) } ?: emptyList()
                 val renderedBackAudio = renderedSides?.second?.let { extractSounds(it) } ?: emptyList()
 
@@ -580,12 +640,17 @@ class AnkiBridgeService : Service() {
                     backAudio = rawBackAudio.distinct()
                 }
 
-                val front = cleanAnkiHtml(frontRaw).ifBlank { "(Recto vide)" }
-                val back = cleanAnkiHtml(backRaw).ifBlank { "(Verso vide)" }
-                val isItalic = ITALIC_REGEX.containsMatchIn(frontRaw) ||
-                    ITALIC_REGEX.containsMatchIn(backRaw) ||
-                    front.contains("(cursive)", ignoreCase = true) ||
-                    back.contains("(cursive)", ignoreCase = true)
+                val cleanSide: (String) -> String = { raw ->
+                    if (usedRendered) normalizeRenderedText(cleanAnkiHtml(raw)) else cleanAnkiHtml(raw)
+                }
+                val front = cleanSide(frontRaw).ifBlank {
+                    if (frontImages.isNotEmpty()) "?" else "(Recto vide)"
+                }
+                val back = cleanSide(backRaw).ifBlank {
+                    if (backImages.isNotEmpty()) "" else "(Verso vide)"
+                }
+                val frontItalic = ITALIC_REGEX.containsMatchIn(frontRaw)
+                val backItalic = ITALIC_REGEX.containsMatchIn(backRaw)
 
                 val cardJson = JSONObject()
                     .put("id", "ankidroid-$noteId-$cardOrd")
@@ -606,8 +671,17 @@ class AnkiBridgeService : Service() {
                 if (backAudio.isNotEmpty()) {
                     cardJson.put("backAudio", JSONArray(backAudio))
                 }
-                if (isItalic) {
-                    cardJson.put("isItalic", true)
+                if (frontItalic) {
+                    cardJson.put("frontItalic", true)
+                }
+                if (backItalic) {
+                    cardJson.put("backItalic", true)
+                }
+                if (frontImages.isNotEmpty()) {
+                    cardJson.put("frontImages", JSONArray(frontImages))
+                }
+                if (backImages.isNotEmpty()) {
+                    cardJson.put("backImages", JSONArray(backImages))
                 }
 
                 cardsArray.put(cardJson)
@@ -650,23 +724,19 @@ class AnkiBridgeService : Service() {
         val cardUri = Uri.parse("content://com.ichi2.anki.flashcards/notes/$noteId/cards/$cardOrd")
         contentResolver.query(cardUri, null, null, null, null)?.use { c ->
             if (c.moveToFirst()) {
-                val qIdx = c.getColumnIndex("question_simple").let {
-                    if (it >= 0) it else c.getColumnIndex("question")
-                }
-                val q = if (qIdx >= 0) c.getString(qIdx) ?: "" else ""
+                val qSimpleIdx = c.getColumnIndex("question_simple")
+                val qFullIdx = c.getColumnIndex("question")
+                var q = if (qSimpleIdx >= 0) c.getString(qSimpleIdx) ?: "" else ""
+                if (q.isBlank() && qFullIdx >= 0) q = c.getString(qFullIdx) ?: ""
 
                 val pureIdx = c.getColumnIndex("answer_pure")
                 var a = if (pureIdx >= 0) c.getString(pureIdx) ?: "" else ""
                 if (a.isBlank()) {
-                    val aIdx = c.getColumnIndex("answer_simple").let {
-                        if (it >= 0) it else c.getColumnIndex("answer")
-                    }
-                    val fullAnswer = if (aIdx >= 0) c.getString(aIdx) ?: "" else ""
-                    if (fullAnswer.isNotBlank()) {
-                        val splitRegex = Regex("<hr[^>]*id\\s*=\\s*[\"']?answer[\"']?[^>]*>", RegexOption.IGNORE_CASE)
-                        val parts = fullAnswer.split(splitRegex, limit = 2)
-                        a = if (parts.size >= 2) parts[1] else ""
-                    }
+                    val aSimpleIdx = c.getColumnIndex("answer_simple")
+                    val aFullIdx = c.getColumnIndex("answer")
+                    var fullAnswer = if (aSimpleIdx >= 0) c.getString(aSimpleIdx) ?: "" else ""
+                    if (fullAnswer.isBlank() && aFullIdx >= 0) fullAnswer = c.getString(aFullIdx) ?: ""
+                    a = extractRenderedAnswer(q, fullAnswer)
                 }
 
                 if (q.isNotBlank() || a.isNotBlank()) {
@@ -675,6 +745,21 @@ class AnkiBridgeService : Service() {
             }
         }
         return null
+    }
+
+    private fun extractRenderedAnswer(question: String, answer: String): String {
+        val front = question.trim()
+        val back = answer.trim()
+        val backParts = ANSWER_HR_REGEX.split(back, limit = 2)
+        if (backParts.size == 1) return back.removePrefix(front).trim()
+
+        val frontParts = ANSWER_HR_REGEX.split(front, limit = 2)
+        if (frontParts.size == 1 || frontParts[0].trim() == backParts[0].trim()) {
+            return backParts[1].trim()
+        }
+
+        // Some map templates replace the prompt above the separator and repeat the map below it.
+        return if (frontParts[1].trim() == backParts[1].trim()) backParts[0].trim() else back
     }
 
     private fun querySimpleCard(noteId: Long, cardOrd: Int): Pair<String, String> {
@@ -731,6 +816,45 @@ class AnkiBridgeService : Service() {
             val name = match.groupValues.getOrNull(1)?.trim().orEmpty()
             if (name.isEmpty()) null
             else "http://127.0.0.1:$PORT/api/local-anki/media/${URLEncoder.encode(name, "UTF-8").replace("+", "%20")}"
+        }.toList()
+    }
+
+    /** Tidy text from rendered multi-field templates: drop separators, merge lone "?" lines. */
+    private fun normalizeRenderedText(text: String): String {
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() && it != "---" }.toMutableList()
+        if (lines.size > 1) {
+            val merged = mutableListOf<String>()
+            var pendingQuestion = false
+            for (line in lines) {
+                if (line == "?") {
+                    if (merged.isNotEmpty()) merged[merged.size - 1] = merged.last() + " ?" else pendingQuestion = true
+                } else {
+                    merged.add(line)
+                }
+            }
+            if (pendingQuestion && merged.isNotEmpty()) merged[merged.size - 1] = merged.last() + " ?"
+            return merged.joinToString("\n")
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun extractImages(raw: String): List<String> {
+        if (raw.isEmpty()) return emptyList()
+        return IMG_REGEX.findAll(raw).mapNotNull { m ->
+            val src = (m.groupValues.getOrNull(1)?.takeIf { it.isNotEmpty() }
+                ?: m.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() }
+                ?: m.groupValues.getOrNull(3).orEmpty()).trim()
+            when {
+                src.isEmpty() -> null
+                src.startsWith("data:", ignoreCase = true) -> null
+                src.startsWith("http://", ignoreCase = true) || src.startsWith("https://", ignoreCase = true) -> src
+                else -> {
+                    val decoded = try { URLDecoder.decode(src.replace("+", "%2B"), "UTF-8") } catch (_: Exception) { src }
+                    val name = File(decoded.replace("&amp;", "&")).name
+                    if (name.isBlank()) null
+                    else "http://127.0.0.1:$PORT/api/local-anki/media/${URLEncoder.encode(name, "UTF-8").replace("+", "%20")}"
+                }
+            }
         }.toList()
     }
 
