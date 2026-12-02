@@ -27,6 +27,21 @@ function cloneDemoState(): PersistedState {
   };
 }
 
+export interface DeckTreeNode {
+  segment: string;
+  fullPath: string[];
+  deck: Deck | null;
+  hasChildren: boolean;
+}
+
+function splitDeckSegments(name: string): string[] {
+  const parts = name
+    .split(/\s*::\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts : [name.trim() || 'Anki'];
+}
+
 const G2_LINE_WIDTH = 38;
 const G2_VISIBLE_LINES = 6;
 const G2_SCROLL_STEP = 3;
@@ -91,6 +106,10 @@ export class AnkiStore {
   private activeQueueIds: string[] = [];
   private activeCardIndex = 0;
   private cardScrollLine = 0;
+  private browsePath: string[] = [];
+  private browseCursor = 0;
+  private browseCursorHistory: number[] = [];
+  private activeDeckId: string | null = null;
   private reviewedToday = 0;
   private lastReviewDate = todayKey();
   private undoStack: ReviewSnapshot[] = [];
@@ -169,7 +188,88 @@ export class AnkiStore {
   }
 
   getSelectedDeck(): Deck | undefined {
+    if (this.screen !== 'decks' && this.activeDeckId) {
+      const active = this.decks.find((d) => d.id === this.activeDeckId);
+      if (active) return active;
+    }
+    const selectedNode = this.getSelectedTreeNode();
+    if (selectedNode?.deck) return selectedNode.deck;
+    if (selectedNode) {
+      return this.getDescendantDecks(selectedNode.fullPath)[0];
+    }
     return this.decks[this.selectedDeckIndex];
+  }
+
+  getBrowsePath(): string[] {
+    return [...this.browsePath];
+  }
+
+  getDescendantDecks(path: string[]): Deck[] {
+    return this.decks.filter((d) => {
+      const segs = splitDeckSegments(d.name);
+      if (segs.length < path.length) return false;
+      return path.every((p, idx) => segs[idx] === p);
+    });
+  }
+
+  getVisibleTreeNodes(): DeckTreeNode[] {
+    const depth = this.browsePath.length;
+    const bySegment = new Map<string, DeckTreeNode>();
+
+    for (const d of this.decks) {
+      const segs = splitDeckSegments(d.name);
+      if (segs.length <= depth) continue;
+      if (!this.browsePath.every((p, idx) => segs[idx] === p)) continue;
+
+      const segment = segs[depth];
+      const existing = bySegment.get(segment);
+      if (!existing) {
+        bySegment.set(segment, {
+          segment,
+          fullPath: [...this.browsePath, segment],
+          deck: segs.length === depth + 1 ? d : null,
+          hasChildren: segs.length > depth + 1,
+        });
+      } else {
+        if (segs.length === depth + 1 && !existing.deck) {
+          existing.deck = d;
+        }
+        if (segs.length > depth + 1) {
+          existing.hasChildren = true;
+        }
+      }
+    }
+
+    return Array.from(bySegment.values()).sort((a, b) =>
+      a.segment.localeCompare(b.segment, 'fr', { sensitivity: 'base' }),
+    );
+  }
+
+  getSelectedTreeNode(): DeckTreeNode | undefined {
+    const nodes = this.getVisibleTreeNodes();
+    if (nodes.length === 0) return undefined;
+    const idx = Math.min(Math.max(0, this.browseCursor), nodes.length - 1);
+    return nodes[idx];
+  }
+
+  enterSelectedFolder(): boolean {
+    const node = this.getSelectedTreeNode();
+    if (!node || !node.hasChildren) return false;
+    this.browseCursorHistory.push(this.browseCursor);
+    this.browsePath = [...node.fullPath];
+    this.browseCursor = 0;
+    this.emit();
+    return true;
+  }
+
+  goToParentFolder(): boolean {
+    if (this.browsePath.length === 0) return false;
+    this.browsePath = this.browsePath.slice(0, -1);
+    const nodes = this.getVisibleTreeNodes();
+    const prev = this.browseCursorHistory.pop() ?? 0;
+    this.browseCursor = nodes.length > 0 ? Math.min(Math.max(0, prev), nodes.length - 1) : 0;
+    this.emit();
+    return true;
   }
 
   getDueCardsForDeck(deckId: string, now: number = Date.now()): Card[] {
@@ -236,27 +336,44 @@ export class AnkiStore {
   }
 
   moveDeckCursor(delta: number): void {
-    if (this.decks.length === 0) return;
-    const next = (this.selectedDeckIndex + delta + this.decks.length) % this.decks.length;
-    this.selectedDeckIndex = next;
+    const nodes = this.getVisibleTreeNodes();
+    if (nodes.length === 0) return;
+    const current = Math.min(Math.max(0, this.browseCursor), nodes.length - 1);
+    const next = (current + delta + nodes.length) % nodes.length;
+    this.browseCursor = next;
+    const node = nodes[next];
+    if (node?.deck) {
+      const idx = this.decks.findIndex((d) => d.id === node.deck!.id);
+      if (idx >= 0) this.selectedDeckIndex = idx;
+    }
     this.emit();
   }
 
   selectDeck(index: number): void {
     if (index < 0 || index >= this.decks.length) return;
     this.selectedDeckIndex = index;
-    this.startSelectedDeck();
+    const target = this.decks[index];
+    if (target) {
+      this.startDeckById(target.id);
+    }
   }
 
-  startSelectedDeck(): void {
-    const deck = this.getSelectedDeck();
+  startDeckById(deckId: string): void {
+    const deck = this.decks.find((d) => d.id === deckId);
     if (!deck) return;
+    this.activeDeckId = deck.id;
     const due = this.getDueCardsForDeck(deck.id);
     this.activeQueueIds = due.map((c) => c.id);
     this.activeCardIndex = 0;
     this.cardScrollLine = 0;
     this.screen = this.activeQueueIds.length > 0 ? 'question' : 'done';
     this.emit();
+  }
+
+  startSelectedDeck(): void {
+    const deck = this.getSelectedDeck();
+    if (!deck) return;
+    this.startDeckById(deck.id);
   }
 
   flipCard(): void {
@@ -469,6 +586,15 @@ export class AnkiStore {
       this.selectedDeckIndex = idx >= 0 ? idx : 0;
     }
 
+    let nodes = this.getVisibleTreeNodes();
+    if (this.browsePath.length > 0 && nodes.length === 0) {
+      this.browsePath = [];
+      this.browseCursorHistory = [];
+      nodes = this.getVisibleTreeNodes();
+    }
+    this.browseCursor =
+      nodes.length > 0 ? Math.min(Math.max(0, this.browseCursor), nodes.length - 1) : 0;
+
     this.emit();
   }
 
@@ -530,14 +656,12 @@ export class AnkiStore {
         remoteTotalCount: deck.remoteTotalCount ?? prev.remoteTotalCount,
       };
       this.cards = [...this.cards.filter((c) => c.deckId !== deck.id), ...newCards];
-      this.selectedDeckIndex = existingIdx;
     } else {
       this.decks = [...this.decks, deck];
       this.cards = [...this.cards, ...newCards];
-      this.selectedDeckIndex = this.decks.length - 1;
     }
     this.undoStack = [];
-    this.startSelectedDeck();
+    this.startDeckById(deck.id);
   }
 
   resetAllDemo(): void {
@@ -576,6 +700,33 @@ export class AnkiStore {
     return compact ? `reste ${counts.due}` : `(${counts.due}/${counts.total})`;
   }
 
+  private formatTreeNodeCount(node: DeckTreeNode, now: number): string {
+    if (node.deck) {
+      return this.formatRemainingLabel(node.deck, now, false);
+    }
+    const descendants = this.getDescendantDecks(node.fullPath);
+    if (descendants.length === 0) return '(0)';
+    const allHaveBreakdown = descendants.every(
+      (d) =>
+        d.remoteNewCount !== undefined &&
+        d.remoteLearnCount !== undefined &&
+        d.remoteReviewCount !== undefined,
+    );
+    if (allHaveBreakdown) {
+      let n = 0;
+      let l = 0;
+      let r = 0;
+      for (const d of descendants) {
+        n += d.remoteNewCount ?? 0;
+        l += d.remoteLearnCount ?? 0;
+        r += d.remoteReviewCount ?? 0;
+      }
+      return `${n}/${l}/${r}`;
+    }
+    const totalDue = descendants.reduce((sum, d) => sum + this.getDeckCounts(d, now).due, 0);
+    return `(${totalDue})`;
+  }
+
   /**
    * Build the structured 3-container payload for the 576x288 Even G2 HUD.
    */
@@ -584,32 +735,52 @@ export class AnkiStore {
     const now = Date.now();
 
     if (this.screen === 'decks') {
+      const nodes = this.getVisibleTreeNodes();
+      const cursor =
+        nodes.length > 0 ? Math.min(Math.max(0, this.browseCursor), nodes.length - 1) : 0;
       const visibleWindow = 5;
       const start = Math.max(
         0,
         Math.min(
-          this.selectedDeckIndex - Math.floor(visibleWindow / 2),
-          Math.max(0, this.decks.length - visibleWindow),
+          cursor - Math.floor(visibleWindow / 2),
+          Math.max(0, nodes.length - visibleWindow),
         ),
       );
-      const slice = this.decks.slice(start, start + visibleWindow);
-      const lines = slice.map((d, idx) => {
+      const slice = nodes.slice(start, start + visibleWindow);
+      const lines = slice.map((node, idx) => {
         const realIdx = start + idx;
-        const prefix = realIdx === this.selectedDeckIndex ? '>' : ' ';
-        return `${prefix} ${truncateText(d.name, 22)}  ${this.formatRemainingLabel(d, now, false)}`;
+        const prefix = realIdx === cursor ? '>' : ' ';
+        const label = node.hasChildren ? `${node.segment}/` : node.segment;
+        return `${prefix} ${truncateText(label, 22)}  ${this.formatTreeNodeCount(node, now)}`;
       });
+
+      const selectedNode = nodes[cursor];
+      const inSubfolder = this.browsePath.length > 0;
+      const header = inSubfolder
+        ? `${truncateText(this.browsePath.join(' / '), 24)}  •  Nouv/Cours/Rév`
+        : `ANKI  •  ${this.reviewedToday} faites  •  Nouv/Cours/Rév`;
+
+      let footer = '[A] Réviser  [↑/↓] Choisir  [+] Synchro';
+      if (selectedNode?.hasChildren) {
+        footer = inSubfolder
+          ? '[A] Ouvrir  [X] Tout réviser  [B/−] Retour'
+          : '[A] Ouvrir  [X] Tout réviser  [+] Synchro';
+      } else if (inSubfolder) {
+        footer = '[A] Réviser  [B/−] Retour  [+] Synchro';
+      }
 
       return {
         screen: 'decks',
-        header: `ANKI  •  ${this.reviewedToday} faites  •  Nouv/Cours/Rév`,
+        header,
         body: lines.join('\n') || 'Aucun paquet disponible',
-        footer: '[↑/↓] Choisir  [A] Ouvrir  [+] Synchro',
+        footer,
       };
     }
 
     const card = this.getCurrentCard();
     const { remaining } = this.getSessionProgress();
-    const deckTitle = truncateText(deck?.name ?? 'Anki', 18);
+    const shortDeckName = deck ? splitDeckSegments(deck.name).pop() ?? deck.name : 'Anki';
+    const deckTitle = truncateText(shortDeckName, 18);
     const remainingText = deck ? this.formatRemainingLabel(deck, now, true) : `${remaining} rest.`;
 
     if (this.screen === 'done' || !card) {

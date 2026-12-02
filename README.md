@@ -62,14 +62,14 @@ Requires **Node.js 22+** (uses built-in `node:sqlite` in Node 22.5+ / 24+).
 
 | Action | Deck List | Card Front (Question) | Card Back (Answer) | Keyboard / 8BitDo K-mode | Gamepad (`D`/`S`) |
 | --- | --- | --- | --- | --- | --- |
-| **OK / Show / Good** | Open deck | Show answer | Rate **Good** | `Space`, `Enter`, `A`, `G` | `A` |
-| **Again** | — | — | Rate **Again** | `1`, `B`, `J` | `B` |
+| **OK / Show / Good** | Open folder / Review leaf deck | Show answer | Rate **Good** | `Space`, `Enter`, `A`, `G` | `A` |
+| **Again / Parent folder** | Go up to parent folder | — | Rate **Again** | `1`, `B`, `J` | `B` |
 | **Hard** | — | — | Rate **Hard** | `2`, `Y`, `I` | `Y` |
 | **Good** | — | Show answer | Rate **Good** | `3` | — |
-| **Easy** | — | — | Rate **Easy** | `4`, `X`, `H` | `X` |
+| **Easy / Review folder** | Review selected folder + subdecks | — | Rate **Easy** | `4`, `X`, `H` | `X` |
 | **Up / Down** | Move cursor | Scroll ↑ / ↓ | Scroll ↑ / ↓ | `↑` / `↓`, `W` / `S`, `C` / `D` | `D-Pad ↑` / `↓` |
-| **Undo (Previous card)** | — | Previous card | Undo to previous card | `Backspace`, `Z`, `U`, `L`, `K` | `L1` |
-| **Back to Decks** | — | Return to decks | Return to decks | `Esc`, `N` | `Select (−)` |
+| **Undo (Previous card)** | Go up to parent folder | Previous card | Undo to previous card | `Backspace`, `Z`, `U`, `L`, `K` | `L1` |
+| **Back to Decks** | Go up to parent folder | Return to decks | Return to decks | `Esc`, `N` | `Select (−)` |
 | **Sync AnkiDroid** | Sync decks | Sync decks | Sync decks | `O`, `F5` | `Start (+)` |
 | **Suspend Card** | — | Suspend card | Suspend card | `Delete`, `P`, `Q` | `L2` |
 | **Replay Audio** | — | Replay front audio | Replay back audio | `V`, `T` | `R2` |

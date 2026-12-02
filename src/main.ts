@@ -106,7 +106,7 @@ function goToDecksAndRefresh(): void {
   void syncDecks()
     .then((data) => {
       if (data.decks.length > 0) {
-        store.setLocalAnkiCatalog(data.decks.slice(0, 20));
+        store.setLocalAnkiCatalog(data.decks);
       }
     })
     .catch(() => {});
@@ -211,7 +211,11 @@ function handleAction(event: InputEvent): void {
   }
 
   if (action === 'decks') {
-    goToDecksAndRefresh();
+    if (screen !== 'decks') {
+      goToDecksAndRefresh();
+    } else if (store.getBrowsePath().length > 0) {
+      store.goToParentFolder();
+    }
     return;
   }
 
@@ -221,9 +225,21 @@ function handleAction(event: InputEvent): void {
   }
 
   if (screen === 'decks') {
-    if (action === 'up') store.moveDeckCursor(-1);
-    else if (action === 'down') store.moveDeckCursor(1);
-    else if (action === 'primary') void openSelectedDeck();
+    if (action === 'up') {
+      store.moveDeckCursor(-1);
+    } else if (action === 'down') {
+      store.moveDeckCursor(1);
+    } else if (action === 'primary') {
+      if (store.getSelectedTreeNode()?.hasChildren) {
+        store.enterSelectedFolder();
+      } else {
+        void openSelectedDeck();
+      }
+    } else if (action === 'easy') {
+      void openSelectedDeck();
+    } else if (action === 'again' || action === 'undo') {
+      store.goToParentFolder();
+    }
     return;
   }
 
@@ -270,12 +286,40 @@ function renderQuickActions(): void {
   quickRatingBar.innerHTML = '';
 
   if (screen === 'decks') {
-    const openBtn = document.createElement('button');
-    openBtn.type = 'button';
-    openBtn.className = 'btn btn-primary';
-    openBtn.textContent = 'Ouvrir le paquet sélectionné (A)';
-    openBtn.addEventListener('click', () => controller.triggerVirtual('primary', 'Ouvrir'));
-    quickRatingBar.appendChild(openBtn);
+    const node = store.getSelectedTreeNode();
+    if (node?.hasChildren) {
+      const expandBtn = document.createElement('button');
+      expandBtn.type = 'button';
+      expandBtn.className = 'btn btn-primary';
+      expandBtn.textContent = 'Ouvrir le dossier (A)';
+      expandBtn.addEventListener('click', () => controller.triggerVirtual('primary', 'Ouvrir'));
+      quickRatingBar.appendChild(expandBtn);
+
+      const reviewAllBtn = document.createElement('button');
+      reviewAllBtn.type = 'button';
+      reviewAllBtn.className = 'btn btn-secondary';
+      reviewAllBtn.textContent = 'Tout réviser (X)';
+      reviewAllBtn.addEventListener('click', () =>
+        controller.triggerVirtual('easy', 'Tout réviser'),
+      );
+      quickRatingBar.appendChild(reviewAllBtn);
+    } else {
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'btn btn-primary';
+      openBtn.textContent = 'Réviser ce paquet (A)';
+      openBtn.addEventListener('click', () => controller.triggerVirtual('primary', 'Réviser'));
+      quickRatingBar.appendChild(openBtn);
+    }
+
+    if (store.getBrowsePath().length > 0) {
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className = 'btn btn-ghost';
+      backBtn.textContent = '← Dossier parent (B)';
+      backBtn.addEventListener('click', () => controller.triggerVirtual('again', 'Parent'));
+      quickRatingBar.appendChild(backBtn);
+    }
     return;
   }
 
@@ -426,7 +470,7 @@ async function runSync(forceRefresh: boolean): Promise<void> {
       store.clearLoadedCardsForLocalDecks();
     }
     const data = await syncDecks();
-    const decks = data.decks.slice(0, 20);
+    const decks = data.decks;
     if (decks.length === 0) {
       syncFeedback.textContent = 'Aucun paquet trouvé.';
       return;
@@ -475,6 +519,8 @@ g2.onGlassesAction((action, detail) => {
     lastInputBadge.textContent = `glasses (${detail})`;
     if (store.getScreen() !== 'decks') {
       goToDecksAndRefresh();
+    } else if (store.getBrowsePath().length > 0) {
+      store.goToParentFolder();
     } else {
       void g2.requestExit();
     }
