@@ -561,7 +561,7 @@ class AnkiBridgeService : Service() {
         val values = ContentValues().apply {
             put("note_id", noteId)
             put("ord", cardOrd)
-            put("ease", ease)
+            put("answer_ease", ease)
             put("time_taken", timeTakenMs)
         }
         return contentResolver.update(SCHEDULE_URI, values, null, null) > 0
@@ -572,7 +572,7 @@ class AnkiBridgeService : Service() {
         val values = ContentValues().apply {
             put("note_id", noteId)
             put("ord", cardOrd)
-            put("suspend", 1)
+            put("suspended", 1)
         }
         return contentResolver.update(SCHEDULE_URI, values, null, null) > 0
     }

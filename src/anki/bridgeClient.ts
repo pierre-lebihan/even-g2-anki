@@ -22,11 +22,14 @@ export interface BridgeCardsResponse {
 let activeBridgeBase: string | null = null;
 
 function isAndroidBridge(): boolean {
-  return activeBridgeBase === ANDROID_BRIDGE_BASE;
+  return (
+    activeBridgeBase === ANDROID_BRIDGE_BASE ||
+    (typeof window !== 'undefined' && window.location.origin === ANDROID_BRIDGE_BASE)
+  );
 }
 
 export function getActiveBridgeLabel(): string {
-  if (activeBridgeBase === ANDROID_BRIDGE_BASE) {
+  if (isAndroidBridge()) {
     return 'AnkiDroid hors-ligne (127.0.0.1:8765)';
   }
   if (activeBridgeBase === '') {
@@ -51,7 +54,7 @@ export async function syncDecks(): Promise<BridgeDecksResponse> {
 
   for (const base of candidates) {
     try {
-      const timeout = base === ANDROID_BRIDGE_BASE ? 850 : 4000;
+      const timeout = base === ANDROID_BRIDGE_BASE ? 2500 : 4000;
       const res = await fetchWithTimeout(`${base}/api/local-anki/decks`, { method: 'GET' }, timeout);
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
@@ -90,42 +93,72 @@ const RATING_TO_EASE: Record<Rating, 1 | 2 | 3 | 4> = {
   easy: 4,
 };
 
+export interface BridgeMutationResult {
+  ok: boolean;
+  error?: string;
+}
+
+async function postBridgeMutation(
+  endpoint: '/api/local-anki/answer' | '/api/local-anki/suspend',
+  body: Record<string, unknown>,
+): Promise<BridgeMutationResult> {
+  if (!isAndroidBridge() && activeBridgeBase !== null) {
+    return { ok: false };
+  }
+  try {
+    const res = await fetch(`${ANDROID_BRIDGE_BASE}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    let parsed: { ok?: boolean; error?: string } = {};
+    try {
+      parsed = JSON.parse(text) as { ok?: boolean; error?: string };
+    } catch {
+      // Ignore invalid JSON
+    }
+    if (!res.ok) {
+      return { ok: false, error: parsed.error || `HTTP ${res.status}` };
+    }
+    if (!parsed.ok) {
+      return { ok: false, error: parsed.error || 'Carte non trouvée dans AnkiDroid' };
+    }
+    activeBridgeBase = ANDROID_BRIDGE_BASE;
+    return { ok: true };
+  } catch (err) {
+    if (isAndroidBridge()) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    return { ok: false };
+  }
+}
+
 export async function pushAnswer(
   noteId: number | undefined,
   cardOrd: number | undefined,
   rating: Rating,
-): Promise<void> {
-  if (!isAndroidBridge() || noteId === undefined || cardOrd === undefined) return;
-  try {
-    await fetch(`${ANDROID_BRIDGE_BASE}/api/local-anki/answer`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        noteId,
-        cardOrd,
-        ease: RATING_TO_EASE[rating],
-        timeTakenMs: 5000,
-      }),
-    });
-  } catch {
-    // Keep local review flow uninterrupted if background sync fails
+  timeTakenMs: number = 5000,
+): Promise<BridgeMutationResult> {
+  if (noteId === undefined || cardOrd === undefined) {
+    return { ok: false, error: 'Identifiant Anki manquant' };
   }
+  return postBridgeMutation('/api/local-anki/answer', {
+    noteId,
+    cardOrd,
+    ease: RATING_TO_EASE[rating],
+    timeTakenMs,
+  });
 }
 
 export async function pushSuspend(
   noteId: number | undefined,
   cardOrd: number | undefined,
-): Promise<void> {
-  if (!isAndroidBridge() || noteId === undefined || cardOrd === undefined) return;
-  try {
-    await fetch(`${ANDROID_BRIDGE_BASE}/api/local-anki/suspend`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ noteId, cardOrd }),
-    });
-  } catch {
-    // Keep local review flow uninterrupted
+): Promise<BridgeMutationResult> {
+  if (noteId === undefined || cardOrd === undefined) {
+    return { ok: false, error: 'Identifiant Anki manquant' };
   }
+  return postBridgeMutation('/api/local-anki/suspend', { noteId, cardOrd });
 }
 
 export function sendDebugLog(message: string): void {

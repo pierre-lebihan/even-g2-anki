@@ -77,17 +77,35 @@ async function openSelectedDeck(): Promise<void> {
   store.startSelectedDeck();
 }
 
+let lastTrackedCardId = '';
+let cardShownAt = Date.now();
+
 function handleRating(rating: Rating): void {
+  const elapsedMs = Math.min(60_000, Math.max(1000, Date.now() - cardShownAt));
   const result = store.rateCard(rating);
   if (result?.updatedCard) {
-    void pushAnswer(result.updatedCard.noteId, result.updatedCard.cardOrd, rating);
+    void pushAnswer(result.updatedCard.noteId, result.updatedCard.cardOrd, rating, elapsedMs).then(
+      (res) => {
+        if (res.ok) {
+          syncFeedback.textContent = 'Réponse enregistrée dans AnkiDroid ✓';
+        } else if (res.error) {
+          syncFeedback.textContent = `Synchro réponse échouée : ${res.error}`;
+        }
+      },
+    );
   }
 }
 
 function handleSuspend(): void {
   const suspended = store.suspendCurrentCard();
   if (suspended) {
-    void pushSuspend(suspended.noteId, suspended.cardOrd);
+    void pushSuspend(suspended.noteId, suspended.cardOrd).then((res) => {
+      if (res.ok) {
+        syncFeedback.textContent = 'Carte suspendue dans AnkiDroid ✓';
+      } else if (res.error) {
+        syncFeedback.textContent = `Suspension échouée : ${res.error}`;
+      }
+    });
   }
 }
 
@@ -271,6 +289,12 @@ function renderUI(): void {
 
   const screen = store.getScreen();
   const currentCard = store.getCurrentCard();
+  if (screen === 'question' && currentCard && currentCard.id !== lastTrackedCardId) {
+    lastTrackedCardId = currentCard.id;
+    cardShownAt = Date.now();
+  } else if (screen !== 'question' && screen !== 'answer') {
+    lastTrackedCardId = '';
+  }
   btnUndo.disabled = !store.canUndo();
   btnSuspend.disabled = screen !== 'question' && screen !== 'answer';
   btnReplayAudio.disabled =
