@@ -30,7 +30,6 @@ const g2StatusPill = document.getElementById('g2-status-pill') as HTMLSpanElemen
 const padStatusPill = document.getElementById('pad-status-pill') as HTMLSpanElement;
 const sessionPill = document.getElementById('session-pill') as HTMLSpanElement;
 const lastInputBadge = document.getElementById('last-input-badge') as HTMLSpanElement;
-const activateBanner = document.getElementById('btn-activate-input') as HTMLButtonElement;
 const hudHeader = document.getElementById('hud-header') as HTMLDivElement;
 const hudBody = document.getElementById('hud-body') as HTMLDivElement;
 const hudFooter = document.getElementById('hud-footer') as HTMLDivElement;
@@ -47,15 +46,9 @@ const btnResetKeys = document.getElementById('btn-reset-keys') as HTMLButtonElem
 const syncFeedback = document.getElementById('sync-feedback') as HTMLParagraphElement;
 const controllerModeBadge = document.getElementById('controller-mode-badge') as HTMLSpanElement;
 
-let inputActivated = false;
-
 function markInputActivated(): void {
   audioPlayer.unlock();
   controller.focusDocument();
-  if (!inputActivated) {
-    inputActivated = true;
-    activateBanner.classList.add('hidden');
-  }
 }
 
 async function openSelectedDeck(): Promise<void> {
@@ -382,11 +375,6 @@ g2.onStatusChange((status) => {
 
 g2.onGlassesAction((action, detail) => {
   controller.triggerFromGlasses(action, detail);
-});
-
-activateBanner.addEventListener('click', () => {
-  markInputActivated();
-  audioPlayer.playTestBeep();
 });
 
 btnTestBeep.addEventListener('click', () => {

@@ -1,3 +1,5 @@
+const ANDROID_BRIDGE_BASE = 'http://127.0.0.1:8765';
+
 export class CardAudioPlayer {
   private audioCtx: AudioContext | null = null;
   private activeSource: AudioBufferSourceNode | null = null;
@@ -6,6 +8,7 @@ export class CardAudioPlayer {
   private unlocked = false;
   private queue: string[] = [];
   private playGen = 0;
+  private usedNativeBridge = false;
   private statusListeners = new Set<(info: string) => void>();
 
   constructor() {
@@ -132,6 +135,10 @@ export class CardAudioPlayer {
   stop(): void {
     this.playGen += 1;
     this.queue = [];
+    if (this.usedNativeBridge) {
+      this.usedNativeBridge = false;
+      void fetch(`${ANDROID_BRIDGE_BASE}/api/local-anki/stop`, { method: 'POST' }).catch(() => {});
+    }
     if (this.activeSource) {
       try {
         this.activeSource.onended = null;
@@ -157,11 +164,57 @@ export class CardAudioPlayer {
     void this.playNext(gen);
   }
 
+  private extractMediaFilename(url: string): string | null {
+    const marker = '/api/local-anki/media/';
+    const idx = url.indexOf(marker);
+    if (idx < 0) return null;
+    const raw = url.slice(idx + marker.length).split('?')[0];
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+
+  private async tryNativeBridgePlay(url: string): Promise<boolean> {
+    const filename = this.extractMediaFilename(url);
+    const fullUrl = url.startsWith('/') ? `${window.location.origin}${url}` : url;
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 700);
+      try {
+        const res = await fetch(`${ANDROID_BRIDGE_BASE}/api/local-anki/play`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename, url: fullUrl }),
+          signal: controller.signal,
+        });
+        if (!res.ok) return false;
+        const data = (await res.json()) as { ok?: boolean };
+        return Boolean(data.ok);
+      } finally {
+        window.clearTimeout(timer);
+      }
+    } catch {
+      return false;
+    }
+  }
+
   private async playNext(gen: number): Promise<void> {
     if (gen !== this.playGen) return;
     const nextUrl = this.queue.shift();
     if (!nextUrl) return;
 
+    // 1. Try native Android MediaPlayer via Even G2 Anki Bridge (zero WebView autoplay block!)
+    const nativeOk = await this.tryNativeBridgePlay(nextUrl);
+    if (gen !== this.playGen) return;
+    if (nativeOk) {
+      this.usedNativeBridge = true;
+      this.emitStatus('Audio natif Android 🔊');
+      return;
+    }
+
+    // 2. Fallback to Web Audio API (desktop simulator / browser)
     const ctx = this.ensureAudioContext();
     if (ctx) {
       try {

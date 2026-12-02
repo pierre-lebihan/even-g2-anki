@@ -112,23 +112,6 @@ body {
   color: #8bf5b5;
 }
 
-.activate-banner {
-  width: 100%;
-  padding: 11px 14px;
-  border-radius: var(--radius);
-  border: 1px solid #2e8e54;
-  background: linear-gradient(90deg, #103520 0%, #16482b 100%);
-  color: #d9ffe5;
-  font-size: 0.88rem;
-  font-weight: 700;
-  cursor: pointer;
-  text-align: center;
-}
-
-.activate-banner.hidden {
-  display: none;
-}
-
 .main-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.9fr);

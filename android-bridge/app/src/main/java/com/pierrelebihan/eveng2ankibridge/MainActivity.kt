@@ -66,7 +66,7 @@ class MainActivity : Activity() {
         }
 
         mediaButton = Button(this).apply {
-            text = "3. Choisir le dossier audio AnkiDroid (collection.media)"
+            text = "3. Dossier audio alternatif (optionnel)"
             setOnClickListener { pickMediaFolder() }
         }
 
@@ -161,16 +161,27 @@ class MainActivity : Activity() {
         refreshUi()
     }
 
+    private fun countLocalMediaFiles(): Int {
+        val dir = getExternalFilesDir("media") ?: return 0
+        return dir.listFiles()?.size ?: 0
+    }
+
     private fun refreshUi() {
         val ankiOk = hasAnkiPermission()
         val running = AnkiBridgeService.isRunning.get()
         val mediaUri = getSharedPreferences(AnkiBridgeService.PREFS_NAME, Context.MODE_PRIVATE)
             .getString(AnkiBridgeService.PREF_MEDIA_TREE_URI, null)
+        val localCount = countLocalMediaFiles()
 
         statusText.text = buildString {
             appendLine("Permission AnkiDroid : ${if (ankiOk) "OK" else "À autoriser"}")
             appendLine("Serveur HTTP 127.0.0.1:${AnkiBridgeService.PORT} : ${if (running) "ACTIF" else "Arrêté"}")
-            append("Dossier audio : ${if (mediaUri != null) "Configuré" else "Optionnel (choisir Android/data/com.ichi2.anki/files/AnkiDroid/collection.media)"}")
+            val audioLabel = when {
+                localCount > 0 -> "$localCount fichiers prêts ✓"
+                mediaUri != null -> "Dossier connecté ✓"
+                else -> "En attente de synchro audio"
+            }
+            append("Audio hors-ligne : $audioLabel")
         }
 
         permButton.isEnabled = !ankiOk

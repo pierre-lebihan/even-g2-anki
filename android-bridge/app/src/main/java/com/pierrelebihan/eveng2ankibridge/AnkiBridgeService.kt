@@ -8,6 +8,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -63,6 +65,8 @@ class AnkiBridgeService : Service() {
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private val pool: ExecutorService = Executors.newFixedThreadPool(8)
+    private var mediaPlayer: MediaPlayer? = null
+    private val mediaLock = Any()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -81,6 +85,7 @@ class AnkiBridgeService : Service() {
 
     override fun onDestroy() {
         isRunning.set(false)
+        stopNativeMedia()
         try {
             serverSocket?.close()
         } catch (_: Exception) {
@@ -232,6 +237,25 @@ class AnkiBridgeService : Service() {
                         val cardOrd = payload.optInt("cardOrd", -1)
                         val ok = submitSuspend(noteId, cardOrd)
                         sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", JSONObject().put("ok", ok).toString())
+                    }
+
+                    method == "POST" && path == "/api/local-anki/play" -> {
+                        val payload = JSONObject(String(bodyBytes, Charsets.UTF_8))
+                        val filename = payload.optString("filename", "").let {
+                            if (it.isBlank()) null else File(it).name
+                        }
+                        val url = payload.optString("url", "").ifBlank { null }
+                        val ok = playNativeMedia(filename, url)
+                        if (ok) {
+                            sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", JSONObject().put("ok", true).toString())
+                        } else {
+                            sendJsonError(output, 404, "Audio introuvable")
+                        }
+                    }
+
+                    method == "POST" && path == "/api/local-anki/stop" -> {
+                        stopNativeMedia()
+                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", JSONObject().put("ok", true).toString())
                     }
 
                     (method == "GET" || method == "HEAD") && path.startsWith("/api/local-anki/media/") -> {
@@ -556,6 +580,123 @@ class AnkiBridgeService : Service() {
             .trim()
     }
 
+    private fun resolveAppMediaFile(filename: String): File? {
+        val dir = getExternalFilesDir("media") ?: return null
+        val file = File(dir, filename)
+        return if (file.exists() && file.canRead()) file else null
+    }
+
+    private fun stopNativeMedia() {
+        synchronized(mediaLock) {
+            val mp = mediaPlayer ?: return
+            mediaPlayer = null
+            try {
+                if (mp.isPlaying) mp.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                mp.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun playNativeMedia(filename: String?, url: String?): Boolean {
+        stopNativeMedia()
+
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+        if (!filename.isNullOrBlank() && !filename.contains("..")) {
+            val localFile = resolveAppMediaFile(filename)
+            if (localFile != null) {
+                return startMediaPlayer { mp ->
+                    mp.setAudioAttributes(attrs)
+                    mp.setDataSource(localFile.absolutePath)
+                    mp.prepare()
+                    mp.start()
+                }
+            }
+
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val treeUriStr = prefs.getString(PREF_MEDIA_TREE_URI, null)
+            if (!treeUriStr.isNullOrBlank()) {
+                val treeDoc = DocumentFile.fromTreeUri(this, Uri.parse(treeUriStr))
+                val doc = treeDoc?.findFile(filename)
+                if (doc != null && doc.exists()) {
+                    return startMediaPlayer { mp ->
+                        mp.setAudioAttributes(attrs)
+                        mp.setDataSource(this, doc.uri)
+                        mp.prepare()
+                        mp.start()
+                    }
+                }
+            }
+        }
+
+        if (!url.isNullOrBlank() &&
+            (url.startsWith("http://") || url.startsWith("https://")) &&
+            !url.startsWith("http://127.0.0.1:$PORT/")
+        ) {
+            return startMediaPlayer { mp ->
+                mp.setAudioAttributes(attrs)
+                mp.setDataSource(url)
+                mp.setOnPreparedListener { player ->
+                    try {
+                        player.start()
+                    } catch (_: Exception) {
+                    }
+                }
+                mp.prepareAsync()
+            }
+        }
+
+        return false
+    }
+
+    private inline fun startMediaPlayer(configure: (MediaPlayer) -> Unit): Boolean {
+        synchronized(mediaLock) {
+            val mp = MediaPlayer()
+            return try {
+                mp.setOnCompletionListener { player ->
+                    synchronized(mediaLock) {
+                        if (mediaPlayer === player) {
+                            mediaPlayer = null
+                        }
+                    }
+                    try {
+                        player.release()
+                    } catch (_: Exception) {
+                    }
+                }
+                mp.setOnErrorListener { player, _, _ ->
+                    synchronized(mediaLock) {
+                        if (mediaPlayer === player) {
+                            mediaPlayer = null
+                        }
+                    }
+                    try {
+                        player.release()
+                    } catch (_: Exception) {
+                    }
+                    true
+                }
+                mediaPlayer = mp
+                configure(mp)
+                true
+            } catch (_: Exception) {
+                mediaPlayer = null
+                try {
+                    mp.release()
+                } catch (_: Exception) {
+                }
+                false
+            }
+        }
+    }
+
     private fun serveMedia(output: OutputStream, filename: String, isHead: Boolean, rangeHeader: String?) {
         if (filename.isBlank() || filename.contains("..")) {
             sendTextResponse(output, 400, "Bad Request", "text/plain", "Invalid filename")
@@ -566,7 +707,16 @@ class AnkiBridgeService : Service() {
         val ext = if (dotIdx >= 0) filename.substring(dotIdx).lowercase(Locale.US) else ""
         val mime = MIME_TYPES[ext] ?: "application/octet-stream"
 
-        // 1. Try SAF persisted collection.media folder
+        // 1. App-local mirrored media directory (no scoped-storage prompt required)
+        val appLocalFile = resolveAppMediaFile(filename)
+        if (appLocalFile != null) {
+            FileInputStream(appLocalFile).use { stream ->
+                sendStreamResponse(output, stream, appLocalFile.length(), mime, isHead, rangeHeader)
+                return
+            }
+        }
+
+        // 2. Try SAF persisted collection.media folder
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val treeUriStr = prefs.getString(PREF_MEDIA_TREE_URI, null)
         if (!treeUriStr.isNullOrBlank()) {
