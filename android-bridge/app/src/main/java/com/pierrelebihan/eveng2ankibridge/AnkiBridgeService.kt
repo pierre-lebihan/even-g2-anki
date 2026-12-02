@@ -228,16 +228,26 @@ class AnkiBridgeService : Service() {
                         val cardOrd = payload.optInt("cardOrd", -1)
                         val ease = payload.optInt("ease", 3).coerceIn(1, 4)
                         val timeTakenMs = payload.optLong("timeTakenMs", 5000L)
+                        val deckId = payload.optString("deckId", "").ifBlank { null }
                         val ok = submitAnswer(noteId, cardOrd, ease, timeTakenMs)
-                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", JSONObject().put("ok", ok).toString())
+                        val resp = JSONObject().put("ok", ok)
+                        if (ok && deckId != null) {
+                            queryDeckMeta(deckId)?.let { meta -> resp.put("counts", meta) }
+                        }
+                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", resp.toString())
                     }
 
                     method == "POST" && path == "/api/local-anki/suspend" -> {
                         val payload = JSONObject(String(bodyBytes, Charsets.UTF_8))
                         val noteId = payload.optLong("noteId", -1L)
                         val cardOrd = payload.optInt("cardOrd", -1)
+                        val deckId = payload.optString("deckId", "").ifBlank { null }
                         val ok = submitSuspend(noteId, cardOrd)
-                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", JSONObject().put("ok", ok).toString())
+                        val resp = JSONObject().put("ok", ok)
+                        if (ok && deckId != null) {
+                            queryDeckMeta(deckId)?.let { meta -> resp.put("counts", meta) }
+                        }
+                        sendTextResponse(output, 200, "OK", "application/json; charset=utf-8", resp.toString())
                     }
 
                     method == "POST" && path == "/api/local-anki/play" -> {
@@ -315,6 +325,20 @@ class AnkiBridgeService : Service() {
         return out.toString()
     }
 
+    private fun parseDeckCounts(rawCounts: String?): Triple<Int, Int, Int> {
+        if (rawCounts.isNullOrEmpty()) return Triple(0, 0, 0)
+        return try {
+            val arr = JSONArray(rawCounts)
+            // FlashCardsContract.Deck.DECK_COUNTS order: [learn, review, new]
+            val learnCards = arr.optInt(0, 0).coerceAtLeast(0)
+            val reviewCards = arr.optInt(1, 0).coerceAtLeast(0)
+            val newCards = arr.optInt(2, 0).coerceAtLeast(0)
+            Triple(newCards, learnCards, reviewCards)
+        } catch (_: Exception) {
+            Triple(0, 0, 0)
+        }
+    }
+
     private fun queryDecksJson(): String {
         val decksArray = JSONArray()
         contentResolver.query(DECKS_URI, null, null, null, null)?.use { cursor ->
@@ -327,23 +351,16 @@ class AnkiBridgeService : Service() {
             while (cursor.moveToNext()) {
                 val id = if (idxId >= 0) cursor.getLong(idxId).toString() else continue
                 val name = if (idxName >= 0) cursor.getString(idxName) ?: "Anki" else "Anki"
-                var due = 0
-                if (idxCounts >= 0) {
-                    val rawCounts = cursor.getString(idxCounts)
-                    if (!rawCounts.isNullOrEmpty()) {
-                        try {
-                            val arr = JSONArray(rawCounts)
-                            for (i in 0 until minOf(3, arr.length())) {
-                                due += arr.optInt(i, 0)
-                            }
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
+                val rawCounts = if (idxCounts >= 0) cursor.getString(idxCounts) else null
+                val (newCards, learnCards, reviewCards) = parseDeckCounts(rawCounts)
+                val due = newCards + learnCards + reviewCards
                 decksArray.put(
                     JSONObject()
                         .put("id", id)
                         .put("name", name)
+                        .put("newCards", newCards)
+                        .put("learnCards", learnCards)
+                        .put("reviewCards", reviewCards)
                         .put("totalCards", maxOf(due, 1))
                         .put("dueCards", due)
                 )
@@ -366,21 +383,34 @@ class AnkiBridgeService : Service() {
             .toString()
     }
 
-    private fun queryDeckName(deckId: String): String {
+    private fun queryDeckMeta(deckId: String): JSONObject? {
         contentResolver.query(DECKS_URI, null, null, null, null)?.use { cursor ->
             val idxId = cursor.getColumnIndex("deck_id")
             val idxName = cursor.getColumnIndex("deck_name")
+            val idxCounts = cursor.getColumnIndex("deck_count").let {
+                if (it >= 0) it else cursor.getColumnIndex("deck_counts")
+            }
             while (cursor.moveToNext()) {
                 if (idxId >= 0 && cursor.getLong(idxId).toString() == deckId) {
-                    return if (idxName >= 0) cursor.getString(idxName) ?: "AnkiDroid" else "AnkiDroid"
+                    val name = if (idxName >= 0) cursor.getString(idxName) ?: "AnkiDroid" else "AnkiDroid"
+                    val rawCounts = if (idxCounts >= 0) cursor.getString(idxCounts) else null
+                    val (newCards, learnCards, reviewCards) = parseDeckCounts(rawCounts)
+                    val due = newCards + learnCards + reviewCards
+                    return JSONObject()
+                        .put("name", name)
+                        .put("newCards", newCards)
+                        .put("learnCards", learnCards)
+                        .put("reviewCards", reviewCards)
+                        .put("dueCards", due)
                 }
             }
         }
-        return "AnkiDroid"
+        return null
     }
 
     private fun queryCardsJson(deckId: String, limit: Int): String {
-        val deckName = queryDeckName(deckId)
+        val deckMeta = queryDeckMeta(deckId)
+        val deckName = deckMeta?.optString("name", "AnkiDroid") ?: "AnkiDroid"
         val localDeckId = "local-$deckId"
         val cardsArray = JSONArray()
 
@@ -493,6 +523,16 @@ class AnkiBridgeService : Service() {
             .put("id", localDeckId)
             .put("name", deckName)
             .put("source", "local-anki")
+            .put("remoteDeckId", deckId)
+        if (deckMeta != null) {
+            val due = deckMeta.optInt("dueCards", 0)
+            deckJson
+                .put("remoteNewCount", deckMeta.optInt("newCards", 0))
+                .put("remoteLearnCount", deckMeta.optInt("learnCards", 0))
+                .put("remoteReviewCount", deckMeta.optInt("reviewCards", 0))
+                .put("remoteDueCount", due)
+                .put("remoteTotalCount", maxOf(due, 1))
+        }
 
         return JSONObject()
             .put("deck", deckJson)

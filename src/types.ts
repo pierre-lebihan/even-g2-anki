@@ -45,6 +45,9 @@ export interface Deck {
   name: string;
   source: 'demo' | 'import' | 'ankiconnect' | 'local-anki';
   remoteDeckId?: string;
+  remoteNewCount?: number;
+  remoteLearnCount?: number;
+  remoteReviewCount?: number;
   remoteDueCount?: number;
   remoteTotalCount?: number;
 }

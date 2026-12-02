@@ -7,6 +7,9 @@ export interface LocalAnkiDeckSummary {
   name: string;
   totalCards: number;
   dueCards: number;
+  newCards?: number;
+  learnCards?: number;
+  reviewCards?: number;
 }
 
 export interface BridgeDecksResponse {
@@ -93,9 +96,17 @@ const RATING_TO_EASE: Record<Rating, 1 | 2 | 3 | 4> = {
   easy: 4,
 };
 
+export interface LiveDeckCounts {
+  newCards: number;
+  learnCards: number;
+  reviewCards: number;
+  dueCards: number;
+}
+
 export interface BridgeMutationResult {
   ok: boolean;
   error?: string;
+  counts?: LiveDeckCounts;
 }
 
 async function postBridgeMutation(
@@ -112,9 +123,9 @@ async function postBridgeMutation(
       body: JSON.stringify(body),
     });
     const text = await res.text();
-    let parsed: { ok?: boolean; error?: string } = {};
+    let parsed: { ok?: boolean; error?: string; counts?: LiveDeckCounts } = {};
     try {
-      parsed = JSON.parse(text) as { ok?: boolean; error?: string };
+      parsed = JSON.parse(text) as { ok?: boolean; error?: string; counts?: LiveDeckCounts };
     } catch {
       // Ignore invalid JSON
     }
@@ -125,7 +136,7 @@ async function postBridgeMutation(
       return { ok: false, error: parsed.error || 'Carte non trouvée dans AnkiDroid' };
     }
     activeBridgeBase = ANDROID_BRIDGE_BASE;
-    return { ok: true };
+    return { ok: true, counts: parsed.counts };
   } catch (err) {
     if (isAndroidBridge()) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -139,6 +150,7 @@ export async function pushAnswer(
   cardOrd: number | undefined,
   rating: Rating,
   timeTakenMs: number = 5000,
+  deckId?: string,
 ): Promise<BridgeMutationResult> {
   if (noteId === undefined || cardOrd === undefined) {
     return { ok: false, error: 'Identifiant Anki manquant' };
@@ -148,17 +160,23 @@ export async function pushAnswer(
     cardOrd,
     ease: RATING_TO_EASE[rating],
     timeTakenMs,
+    ...(deckId ? { deckId } : {}),
   });
 }
 
 export async function pushSuspend(
   noteId: number | undefined,
   cardOrd: number | undefined,
+  deckId?: string,
 ): Promise<BridgeMutationResult> {
   if (noteId === undefined || cardOrd === undefined) {
     return { ok: false, error: 'Identifiant Anki manquant' };
   }
-  return postBridgeMutation('/api/local-anki/suspend', { noteId, cardOrd });
+  return postBridgeMutation('/api/local-anki/suspend', {
+    noteId,
+    cardOrd,
+    ...(deckId ? { deckId } : {}),
+  });
 }
 
 export function sendDebugLog(message: string): void {

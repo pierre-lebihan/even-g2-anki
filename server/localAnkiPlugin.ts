@@ -9,6 +9,9 @@ interface LocalAnkiDeckSummary {
   name: string;
   totalCards: number;
   dueCards: number;
+  newCards: number;
+  learnCards: number;
+  reviewCards: number;
 }
 
 interface LocalAnkiCard {
@@ -179,7 +182,9 @@ function queryLocalDecks(): { profile: string; decks: LocalAnkiDeckSummary[] } {
            CAST(d.id AS TEXT) AS id,
            d.name AS rawName,
            COUNT(c.id) AS totalCards,
-           SUM(CASE WHEN c.queue IN (1, 3) OR (c.queue = 2 AND c.due <= ?) THEN 1 ELSE 0 END) AS dueCards
+           SUM(CASE WHEN c.queue = 0 THEN 1 ELSE 0 END) AS newCards,
+           SUM(CASE WHEN c.queue IN (1, 3) THEN 1 ELSE 0 END) AS learnCards,
+           SUM(CASE WHEN c.queue = 2 AND c.due <= ? THEN 1 ELSE 0 END) AS reviewCards
          FROM decks d
          JOIN cards c ON c.did = d.id
          WHERE c.queue >= 0
@@ -189,16 +194,26 @@ function queryLocalDecks(): { profile: string; decks: LocalAnkiDeckSummary[] } {
       id: string;
       rawName: string;
       totalCards: number | bigint;
-      dueCards: number | bigint | null;
+      newCards: number | bigint | null;
+      learnCards: number | bigint | null;
+      reviewCards: number | bigint | null;
     }>;
 
     const decks: LocalAnkiDeckSummary[] = rows
-      .map((row) => ({
-        id: String(row.id),
-        name: formatDeckName(row.rawName),
-        totalCards: Number(row.totalCards ?? 0),
-        dueCards: Number(row.dueCards ?? 0),
-      }))
+      .map((row) => {
+        const newCards = Number(row.newCards ?? 0);
+        const learnCards = Number(row.learnCards ?? 0);
+        const reviewCards = Number(row.reviewCards ?? 0);
+        return {
+          id: String(row.id),
+          name: formatDeckName(row.rawName),
+          totalCards: Number(row.totalCards ?? 0),
+          dueCards: newCards + learnCards + reviewCards,
+          newCards,
+          learnCards,
+          reviewCards,
+        };
+      })
       .sort((a, b) => b.dueCards - a.dueCards || b.totalCards - a.totalCards);
 
     return { profile, decks };
@@ -208,7 +223,17 @@ function queryLocalDecks(): { profile: string; decks: LocalAnkiDeckSummary[] } {
 }
 
 function queryLocalCards(deckId: string, limit: number): {
-  deck: { id: string; name: string; source: 'local-anki' };
+  deck: {
+    id: string;
+    name: string;
+    source: 'local-anki';
+    remoteDeckId: string;
+    remoteNewCount: number;
+    remoteLearnCount: number;
+    remoteReviewCount: number;
+    remoteDueCount: number;
+    remoteTotalCount: number;
+  };
   cards: LocalAnkiCard[];
 } {
   const { snapshotPath } = getSnapshotDbPath();
@@ -222,6 +247,31 @@ function queryLocalCards(deckId: string, limit: number): {
     if (!deckRow) {
       throw new Error(`Paquet introuvable (id=${deckId})`);
     }
+
+    const countsRow = db
+      .prepare(
+        `SELECT
+           COUNT(id) AS totalCards,
+           SUM(CASE WHEN queue = 0 THEN 1 ELSE 0 END) AS newCards,
+           SUM(CASE WHEN queue IN (1, 3) THEN 1 ELSE 0 END) AS learnCards,
+           SUM(CASE WHEN queue = 2 AND due <= ? THEN 1 ELSE 0 END) AS reviewCards
+         FROM cards
+         WHERE CAST(did AS TEXT) = ? AND queue >= 0`,
+      )
+      .get(todayDays, deckId) as
+      | {
+          totalCards: number | bigint;
+          newCards: number | bigint | null;
+          learnCards: number | bigint | null;
+          reviewCards: number | bigint | null;
+        }
+      | undefined;
+
+    const newCards = Number(countsRow?.newCards ?? 0);
+    const learnCards = Number(countsRow?.learnCards ?? 0);
+    const reviewCards = Number(countsRow?.reviewCards ?? 0);
+    const dueCards = newCards + learnCards + reviewCards;
+    const totalCards = Number(countsRow?.totalCards ?? dueCards);
 
     const deckName = formatDeckName(deckRow.rawName);
     const localDeckId = `local-${deckRow.id}`;
@@ -306,7 +356,17 @@ function queryLocalCards(deckId: string, limit: number): {
     });
 
     return {
-      deck: { id: localDeckId, name: deckName, source: 'local-anki' },
+      deck: {
+        id: localDeckId,
+        name: deckName,
+        source: 'local-anki',
+        remoteDeckId: deckRow.id,
+        remoteNewCount: newCards,
+        remoteLearnCount: learnCards,
+        remoteReviewCount: reviewCards,
+        remoteDueCount: dueCards,
+        remoteTotalCount: totalCards,
+      },
       cards,
     };
   } finally {

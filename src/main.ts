@@ -19,7 +19,7 @@ import {
   type ControllerState,
   type InputEvent,
 } from './input/controller';
-import type { ControllerAction, Rating } from './types';
+import type { ControllerAction, Deck, Rating } from './types';
 
 const store = new AnkiStore();
 const controller = new InputController();
@@ -51,14 +51,12 @@ function markInputActivated(): void {
   controller.focusDocument();
 }
 
+let refillInFlight = false;
+
 async function openSelectedDeck(): Promise<void> {
   const deck = store.getSelectedDeck();
   if (!deck) return;
-  if (
-    deck.source === 'local-anki' &&
-    deck.remoteDeckId &&
-    !store.hasLoadedCardsForDeck(deck.id)
-  ) {
+  if (deck.source === 'local-anki' && deck.remoteDeckId) {
     syncFeedback.textContent = `Chargement de « ${deck.name} »…`;
     try {
       const payload = await fetchDeckCards(deck.remoteDeckId, 40);
@@ -67,9 +65,15 @@ async function openSelectedDeck(): Promise<void> {
         return;
       }
       store.importDeck(payload.deck, payload.cards);
-      syncFeedback.textContent = `« ${deck.name} » prêt (${payload.cards.length} cartes) via ${getActiveBridgeLabel()}.`;
-      sendDebugLog(`deck opened: ${deck.name} (${payload.cards.length} cards)`);
+      const latestDeck = store.getSelectedDeck() ?? payload.deck;
+      const totalDue = latestDeck.remoteDueCount ?? payload.cards.length;
+      syncFeedback.textContent = `« ${deck.name} » prêt (${totalDue} à réviser) via ${getActiveBridgeLabel()}.`;
+      sendDebugLog(`deck opened: ${deck.name} (${payload.cards.length} batch, ${totalDue} due)`);
     } catch (err) {
+      if (store.hasLoadedCardsForDeck(deck.id)) {
+        store.startSelectedDeck();
+        return;
+      }
       syncFeedback.textContent = `Erreur chargement : ${err instanceof Error ? err.message : String(err)}`;
     }
     return;
@@ -77,35 +81,79 @@ async function openSelectedDeck(): Promise<void> {
   store.startSelectedDeck();
 }
 
+async function maybeRefillActiveDeck(deck: Deck | undefined): Promise<void> {
+  if (refillInFlight || !deck || deck.source !== 'local-anki' || !deck.remoteDeckId) return;
+  const { remaining } = store.getSessionProgress();
+  const totalDue = deck.remoteDueCount ?? 0;
+  if (remaining > 5 || totalDue <= remaining) return;
+
+  refillInFlight = true;
+  try {
+    const payload = await fetchDeckCards(deck.remoteDeckId, 40);
+    if (payload.cards.length > 0) {
+      store.appendCardsToActiveDeck(deck.id, payload.cards);
+    }
+  } catch {
+    // Keep active queue uninterrupted if refill fails offline
+  } finally {
+    refillInFlight = false;
+  }
+}
+
+function goToDecksAndRefresh(): void {
+  store.goToDecks();
+  void syncDecks()
+    .then((data) => {
+      if (data.decks.length > 0) {
+        store.setLocalAnkiCatalog(data.decks.slice(0, 20));
+      }
+    })
+    .catch(() => {});
+}
+
 let lastTrackedCardId = '';
 let cardShownAt = Date.now();
 
 function handleRating(rating: Rating): void {
+  const deck = store.getSelectedDeck();
   const elapsedMs = Math.min(60_000, Math.max(1000, Date.now() - cardShownAt));
   const result = store.rateCard(rating);
   if (result?.updatedCard) {
-    void pushAnswer(result.updatedCard.noteId, result.updatedCard.cardOrd, rating, elapsedMs).then(
-      (res) => {
-        if (res.ok) {
-          syncFeedback.textContent = 'Réponse enregistrée dans AnkiDroid ✓';
-        } else if (res.error) {
-          syncFeedback.textContent = `Synchro réponse échouée : ${res.error}`;
+    void pushAnswer(
+      result.updatedCard.noteId,
+      result.updatedCard.cardOrd,
+      rating,
+      elapsedMs,
+      deck?.remoteDeckId,
+    ).then((res) => {
+      if (res.ok) {
+        if (res.counts && deck) {
+          store.updateDeckCounts(deck.id, res.counts);
         }
-      },
-    );
+        syncFeedback.textContent = 'Réponse enregistrée dans AnkiDroid ✓';
+      } else if (res.error) {
+        syncFeedback.textContent = `Synchro réponse échouée : ${res.error}`;
+      }
+    });
+    void maybeRefillActiveDeck(store.getSelectedDeck());
   }
 }
 
 function handleSuspend(): void {
+  const deck = store.getSelectedDeck();
   const suspended = store.suspendCurrentCard();
   if (suspended) {
-    void pushSuspend(suspended.noteId, suspended.cardOrd).then((res) => {
+    void pushSuspend(suspended.noteId, suspended.cardOrd, deck?.remoteDeckId).then((res) => {
       if (res.ok) {
+        if (res.counts && deck) {
+          store.updateDeckCounts(deck.id, res.counts);
+        }
         syncFeedback.textContent = 'Carte suspendue dans AnkiDroid ✓';
       } else if (res.error) {
         syncFeedback.textContent = `Suspension échouée : ${res.error}`;
       }
     });
+    void maybeRefillActiveDeck(store.getSelectedDeck());
   }
 }
 
@@ -157,7 +205,7 @@ function handleAction(event: InputEvent): void {
   const action = event.action;
 
   if (action === 'decks') {
-    store.goToDecks();
+    goToDecksAndRefresh();
     return;
   }
 
@@ -196,7 +244,7 @@ function handleAction(event: InputEvent): void {
 
   if (screen === 'done') {
     if (action === 'primary') {
-      store.goToDecks();
+      goToDecksAndRefresh();
     } else if (action === 'undo') {
       store.undoLastReview();
     }
@@ -423,7 +471,7 @@ btnSuspend.addEventListener('click', () => {
 
 btnDecksQuick.addEventListener('click', () => {
   markInputActivated();
-  store.goToDecks();
+  goToDecksAndRefresh();
 });
 
 btnReplayAudio.addEventListener('click', () => {

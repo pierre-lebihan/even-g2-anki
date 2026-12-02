@@ -133,7 +133,19 @@ export class AnkiStore {
     return this.cards.some((c) => c.deckId === deckId);
   }
 
-  getDeckCounts(deck: Deck, now: number = Date.now()): { due: number; total: number } {
+  getDeckCounts(
+    deck: Deck,
+    now: number = Date.now(),
+  ): { due: number; total: number; newCards?: number; learnCards?: number; reviewCards?: number } {
+    if (deck.source === 'local-anki' && deck.remoteDueCount !== undefined) {
+      return {
+        due: deck.remoteDueCount,
+        total: deck.remoteTotalCount ?? deck.remoteDueCount,
+        newCards: deck.remoteNewCount,
+        learnCards: deck.remoteLearnCount,
+        reviewCards: deck.remoteReviewCount,
+      };
+    }
     const totalLoaded = this.getTotalCardsForDeck(deck.id);
     if (totalLoaded > 0) {
       return {
@@ -144,6 +156,9 @@ export class AnkiStore {
     return {
       due: deck.remoteDueCount ?? 0,
       total: deck.remoteTotalCount ?? 0,
+      newCards: deck.remoteNewCount,
+      learnCards: deck.remoteLearnCount,
+      reviewCards: deck.remoteReviewCount,
     };
   }
 
@@ -230,6 +245,12 @@ export class AnkiStore {
     if (rating === 'again') {
       // Re-append to the end of the session queue if there are other cards or repeat
       this.activeQueueIds.push(updated.id);
+    } else {
+      this.decks = this.decks.map((d) =>
+        d.id === current.deckId && d.source === 'local-anki' && d.remoteDueCount !== undefined
+          ? { ...d, remoteDueCount: Math.max(0, d.remoteDueCount - 1) }
+          : d,
+      );
     }
 
     this.activeCardIndex += 1;
@@ -258,6 +279,11 @@ export class AnkiStore {
 
     const updated: Card = { ...current, suspended: true };
     this.cards = this.cards.map((c) => (c.id === updated.id ? updated : c));
+    this.decks = this.decks.map((d) =>
+      d.id === current.deckId && d.source === 'local-anki' && d.remoteDueCount !== undefined
+        ? { ...d, remoteDueCount: Math.max(0, d.remoteDueCount - 1) }
+        : d,
+    );
 
     this.activeCardIndex += 1;
     if (this.activeCardIndex >= this.activeQueueIds.length) {
@@ -314,7 +340,15 @@ export class AnkiStore {
   }
 
   setLocalAnkiCatalog(
-    summaries: Array<{ id: string; name: string; dueCards: number; totalCards: number }>,
+    summaries: Array<{
+      id: string;
+      name: string;
+      dueCards: number;
+      totalCards: number;
+      newCards?: number;
+      learnCards?: number;
+      reviewCards?: number;
+    }>,
   ): void {
     if (summaries.length === 0) return;
 
@@ -335,6 +369,9 @@ export class AnkiStore {
         name: s.name,
         source: 'local-anki',
         remoteDeckId: s.id,
+        remoteNewCount: s.newCards ?? prev?.remoteNewCount,
+        remoteLearnCount: s.learnCards ?? prev?.remoteLearnCount,
+        remoteReviewCount: s.reviewCards ?? prev?.remoteReviewCount,
         remoteDueCount: s.dueCards,
         remoteTotalCount: s.totalCards,
       };
@@ -353,6 +390,48 @@ export class AnkiStore {
     this.emit();
   }
 
+  updateDeckCounts(
+    deckId: string,
+    counts: { newCards?: number; learnCards?: number; reviewCards?: number; dueCards: number },
+  ): void {
+    let changed = false;
+    this.decks = this.decks.map((d) => {
+      if (d.id !== deckId) return d;
+      changed = true;
+      return {
+        ...d,
+        remoteNewCount: counts.newCards ?? d.remoteNewCount,
+        remoteLearnCount: counts.learnCards ?? d.remoteLearnCount,
+        remoteReviewCount: counts.reviewCards ?? d.remoteReviewCount,
+        remoteDueCount: counts.dueCards,
+        remoteTotalCount: Math.max(d.remoteTotalCount ?? 0, counts.dueCards),
+      };
+    });
+    if (changed) {
+      this.emit();
+    }
+  }
+
+  appendCardsToActiveDeck(deckId: string, incoming: Card[]): void {
+    const selected = this.getSelectedDeck();
+    if (!selected || selected.id !== deckId || incoming.length === 0) return;
+
+    const pendingIds = new Set(this.activeQueueIds.slice(this.activeCardIndex));
+    const toAppend = incoming.filter((c) => !pendingIds.has(c.id));
+    if (toAppend.length === 0) return;
+
+    const incomingById = new Map(toAppend.map((c) => [c.id, c]));
+    this.cards = [...this.cards.filter((c) => !incomingById.has(c.id)), ...toAppend];
+    for (const c of toAppend) {
+      this.activeQueueIds.push(c.id);
+    }
+
+    if (this.screen === 'done' && this.activeCardIndex < this.activeQueueIds.length) {
+      this.screen = 'question';
+    }
+    this.emit();
+  }
+
   importDeck(deck: Deck, newCards: Card[]): void {
     // Replace existing deck with same id if re-syncing from AnkiConnect or local Anki
     const existingIdx = this.decks.findIndex((d) => d.id === deck.id);
@@ -362,6 +441,9 @@ export class AnkiStore {
         ...prev,
         ...deck,
         remoteDeckId: deck.remoteDeckId ?? prev.remoteDeckId,
+        remoteNewCount: deck.remoteNewCount ?? prev.remoteNewCount,
+        remoteLearnCount: deck.remoteLearnCount ?? prev.remoteLearnCount,
+        remoteReviewCount: deck.remoteReviewCount ?? prev.remoteReviewCount,
         remoteDueCount: deck.remoteDueCount ?? prev.remoteDueCount,
         remoteTotalCount: deck.remoteTotalCount ?? prev.remoteTotalCount,
       };
@@ -396,6 +478,23 @@ export class AnkiStore {
     this.emit();
   }
 
+  private formatRemainingLabel(deck: Deck, now: number, compact: boolean): string {
+    if (
+      deck.remoteNewCount !== undefined &&
+      deck.remoteLearnCount !== undefined &&
+      deck.remoteReviewCount !== undefined
+    ) {
+      return compact
+        ? `${deck.remoteNewCount}+${deck.remoteLearnCount}+${deck.remoteReviewCount}`
+        : `${deck.remoteNewCount} + ${deck.remoteLearnCount} + ${deck.remoteReviewCount}`;
+    }
+    if (deck.source === 'local-anki' && deck.remoteDueCount !== undefined) {
+      return compact ? `reste ${deck.remoteDueCount}` : `(${deck.remoteDueCount})`;
+    }
+    const counts = this.getDeckCounts(deck, now);
+    return compact ? `reste ${counts.due}` : `(${counts.due}/${counts.total})`;
+  }
+
   /**
    * Build the structured 3-container payload for the 576x288 Even G2 HUD.
    */
@@ -416,21 +515,21 @@ export class AnkiStore {
       const lines = slice.map((d, idx) => {
         const realIdx = start + idx;
         const prefix = realIdx === this.selectedDeckIndex ? '>' : ' ';
-        const counts = this.getDeckCounts(d, now);
-        return `${prefix} ${truncateText(d.name, 26)}  (${counts.due}/${counts.total})`;
+        return `${prefix} ${truncateText(d.name, 22)}  ${this.formatRemainingLabel(d, now, false)}`;
       });
 
       return {
         screen: 'decks',
-        header: `EVEN G2 ANKI  •  ${this.reviewedToday} révisées aujourd'hui`,
+        header: `ANKI  •  ${this.reviewedToday} faites  •  Nouv+Cours+Rév`,
         body: lines.join('\n') || 'Aucun paquet disponible',
         footer: '[↑/↓] Choisir   [A / Espace] Ouvrir le paquet',
       };
     }
 
     const card = this.getCurrentCard();
-    const { current, total } = this.getSessionProgress();
-    const deckTitle = truncateText(deck?.name ?? 'Anki', 24);
+    const { remaining } = this.getSessionProgress();
+    const deckTitle = truncateText(deck?.name ?? 'Anki', 18);
+    const remainingText = deck ? this.formatRemainingLabel(deck, now, true) : `${remaining} rest.`;
 
     if (this.screen === 'done' || !card) {
       return {
@@ -446,7 +545,7 @@ export class AnkiStore {
       const useBitmap = needsBitmapRender(card.front, card.isItalic);
       return {
         screen: 'question',
-        header: `${deckTitle}  •  ${current}/${total}  •  Recto${audioIcon}`,
+        header: `${deckTitle}  •  ${remainingText}  •  Recto${audioIcon}`,
         body: truncateText(card.front, 280),
         footer: '[A] Réponse  [L] Préc.  [−] Paquets',
         useBitmap,
@@ -471,7 +570,7 @@ export class AnkiStore {
 
     return {
       screen: 'answer',
-      header: `${deckTitle}  •  ${current}/${total}  •  Verso${audioIcon}`,
+      header: `${deckTitle}  •  ${remainingText}  •  Verso${audioIcon}`,
       body: `${qPreview}\n────────────────────\n${aBody}`,
       footer: `[B] ${tAgain}  [Y] ${tHard}  [A] ${tGood}  [X] ${tEasy}`,
       useBitmap,
