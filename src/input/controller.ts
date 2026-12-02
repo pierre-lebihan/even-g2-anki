@@ -111,13 +111,17 @@ export class InputController {
     this.loadBindings();
   }
 
+  private handleWindowFocus = (): void => {
+    this.focusDocument();
+  };
+
   focusDocument(): void {
     try {
       window.focus();
       const app = document.getElementById('app');
       if (app) {
         if (!app.hasAttribute('tabindex')) {
-          app.setAttribute('tabindex', '-1');
+          app.setAttribute('tabindex', '0');
         }
         app.focus({ preventScroll: true });
       }
@@ -127,7 +131,9 @@ export class InputController {
   }
 
   start(): void {
-    document.addEventListener('keydown', this.handleKeyDown, { capture: true });
+    window.addEventListener('keydown', this.handleKeyDown, { capture: true });
+    window.addEventListener('load', this.handleWindowFocus);
+    window.addEventListener('pageshow', this.handleWindowFocus);
     window.addEventListener('gamepadconnected', this.handleGamepadChange);
     window.addEventListener('gamepaddisconnected', this.handleGamepadChange);
     this.focusDocument();
@@ -136,7 +142,9 @@ export class InputController {
   }
 
   stop(): void {
-    document.removeEventListener('keydown', this.handleKeyDown, { capture: true });
+    window.removeEventListener('keydown', this.handleKeyDown, { capture: true });
+    window.removeEventListener('load', this.handleWindowFocus);
+    window.removeEventListener('pageshow', this.handleWindowFocus);
     window.removeEventListener('gamepadconnected', this.handleGamepadChange);
     window.removeEventListener('gamepaddisconnected', this.handleGamepadChange);
     if (this.rafId !== null) {

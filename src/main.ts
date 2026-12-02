@@ -371,6 +371,7 @@ async function runSync(forceRefresh: boolean): Promise<void> {
     sendDebugLog(`sync err: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
     btnSync.disabled = false;
+    controller.focusDocument();
   }
 }
 
@@ -401,6 +402,7 @@ g2.onStatusChange((status) => {
 });
 
 g2.onGlassesAction((action, detail) => {
+  controller.focusDocument();
   controller.triggerFromGlasses(action, detail);
 });
 
@@ -469,6 +471,7 @@ renderUI();
 void g2.init(store.getG2ViewPayload()).then(() => {
   controller.focusDocument();
 });
-window.setTimeout(() => controller.focusDocument(), 300);
-window.setTimeout(() => controller.focusDocument(), 1000);
+window.setTimeout(() => controller.focusDocument(), 150);
+window.setTimeout(() => controller.focusDocument(), 500);
+window.setTimeout(() => controller.focusDocument(), 1200);
 void runSync(false);
