@@ -2,7 +2,7 @@ import { startNativeControllerLoop } from '../anki/bridgeClient';
 import { G2Bridge } from '../g2/bridge';
 import type { ControllerAction, G2ViewPayload } from '../types';
 import { importEpub, type Book } from './epub';
-import { loadReading, openLibrary, saveReading } from './storage';
+import { loadBookPage, loadReading, openLibrary, saveReading } from './storage';
 import './style.css';
 
 const file = document.querySelector<HTMLInputElement>('#book-file')!;
@@ -13,22 +13,35 @@ const notice = document.querySelector<HTMLElement>('#notice')!;
 const previous = document.querySelector<HTMLButtonElement>('#previous')!;
 const next = document.querySelector<HTMLButtonElement>('#next')!;
 const display = document.querySelector<HTMLButtonElement>('#display')!;
+const jump = document.querySelector<HTMLFormElement>('#jump')!;
+const jumpPage = document.querySelector<HTMLInputElement>('#jump-page')!;
+const jumpButton = jump.querySelector<HTMLButtonElement>('button')!;
 const g2Status = document.querySelector<HTMLElement>('#g2-status')!;
 const controllerStatus = document.querySelector<HTMLElement>('#controller-status')!;
 
 const g2 = new G2Bridge();
-const keyboardActions: Partial<Record<string, ControllerAction>> = {
-  ArrowUp: 'up',
-  KeyC: 'up',
-  ArrowDown: 'down',
-  KeyD: 'down',
-  KeyM: 'toggleDisplay',
+const keyboardActions: Partial<Record<string, { action: ControllerAction; detail: string }>> = {
+  ArrowUp: { action: 'up', detail: '↑' },
+  ArrowLeft: { action: 'undo', detail: '←' },
+  KeyC: { action: 'up', detail: 'C' },
+  KeyK: { action: 'undo', detail: 'K' },
+  KeyL: { action: 'undo', detail: 'L' },
+  ArrowDown: { action: 'down', detail: '↓' },
+  ArrowRight: { action: 'toggleDisplay', detail: 'R1' },
+  KeyD: { action: 'down', detail: 'D' },
+  KeyM: { action: 'toggleDisplay', detail: 'M' },
+  KeyR: { action: 'toggleDisplay', detail: 'R1' },
+  KeyO: { action: 'sync', detail: '+' },
+  KeyN: { action: 'decks', detail: '−' },
+  KeyH: { action: 'sync', detail: 'H' },
 };
 let db: IDBDatabase | undefined;
 let book: Book | undefined;
+let currentFileName: string | undefined;
 let page = 0;
 let hidden = false;
 let importing = false;
+let nativeReady = false;
 
 function payload(): G2ViewPayload {
   if (hidden) return { screen: 'question', header: '', body: '', footer: '', blank: true };
@@ -46,23 +59,48 @@ function render(): void {
   pageLabel.textContent = book ? `Page ${page + 1} sur ${book.pages.length}` : '';
   previous.disabled = !book || page === 0 || hidden || importing;
   next.disabled = !book || page === book.pages.length - 1 || hidden || importing;
+  jumpPage.max = String(book?.pages.length ?? 1);
+  jumpPage.placeholder = book ? String(page + 1) : '';
+  jumpPage.disabled = !book || importing;
+  jumpButton.disabled = jumpPage.disabled;
   display.textContent = hidden ? 'Rétablir l’affichage' : 'Masquer l’affichage';
   void g2.render(payload());
 }
 
-function act(action: ControllerAction): void {
-  if (!book) return;
-  if (action === 'toggleDisplay') {
-    hidden = !hidden;
-    render();
-  } else if (!hidden && !importing && (action === 'up' || action === 'down')) {
-    const target = page + (action === 'up' ? -1 : 1);
-    if (target < 0 || target >= book.pages.length) return;
-    page = target;
-    if (db) void saveReading(db, page).catch(() => {
+function goToPage(target: number): void {
+  if (!book || importing || !Number.isInteger(target) || target < 0 || target >= book.pages.length) return;
+  page = target;
+  if (db) {
+    void saveReading(db, page, undefined, { title: book.title, fileName: currentFileName }).catch(() => {
       notice.textContent = 'La position de lecture n’a pas pu être enregistrée.';
     });
+  }
+  render();
+}
+
+function isShoulderR(action: ControllerAction, detail?: string): boolean {
+  if (action !== 'toggleDisplay') return false;
+  return detail === 'R1' || detail === 'M';
+}
+
+function act(action: ControllerAction, detail?: string): void {
+  if (!book) return;
+  // + / - / long-press R2 / UI button toggle display sleep
+  if (
+    action === 'sync' ||
+    action === 'decks' ||
+    (action === 'toggleDisplay' && !isShoulderR(action, detail))
+  ) {
+    hidden = !hidden;
     render();
+    return;
+  }
+  if (hidden) return;
+  // L (undo) or ↑ = previous page ; R (R1 / M) or ↓ = next page
+  if (action === 'undo' || action === 'up') {
+    goToPage(page - 1);
+  } else if (isShoulderR(action, detail) || action === 'down') {
+    goToPage(page + 1);
   }
 }
 
@@ -73,32 +111,50 @@ file.addEventListener('change', async () => {
   file.disabled = importing = true;
   notice.textContent = 'Import en cours…';
   render();
+  let opened = false;
   try {
     const imported = await importEpub(selected);
-    await saveReading(db, 0, imported);
+    const savedPage = await loadBookPage(db, imported.title, selected.name);
+    const restoredPage = Math.max(0, Math.min(savedPage, imported.pages.length - 1));
+    await saveReading(db, restoredPage, imported, { title: imported.title, fileName: selected.name });
     book = imported;
-    page = 0;
+    currentFileName = selected.name;
+    page = restoredPage;
     hidden = false;
-    notice.textContent = '';
+    jumpPage.value = '';
+    opened = true;
+    notice.textContent =
+      restoredPage > 0 ? `Reprise à la page ${restoredPage + 1} sur ${imported.pages.length}.` : '';
   } catch (error) {
     notice.textContent = error instanceof Error ? error.message : 'Impossible d’ouvrir cet EPUB.';
   } finally {
     file.value = '';
     file.disabled = importing = false;
     render();
+    if (opened) {
+      bookSection.focus({ preventScroll: true });
+      if (!nativeReady) controller.reconnect();
+    }
   }
 });
 
-previous.addEventListener('click', () => act('up'));
-next.addEventListener('click', () => act('down'));
-display.addEventListener('click', () => act('toggleDisplay'));
+previous.addEventListener('click', () => act('undo', 'L'));
+next.addEventListener('click', () => act('toggleDisplay', 'R1'));
+display.addEventListener('click', () => act('sync', 'UI'));
+jump.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (!jumpPage.reportValidity()) return;
+  goToPage(jumpPage.valueAsNumber - 1);
+  jumpPage.value = '';
+  bookSection.focus({ preventScroll: true });
+});
 
 document.addEventListener('keydown', (event) => {
-  if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.target === file) return;
-  const action = keyboardActions[event.code];
-  if (!action) return;
+  if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.target === jumpPage) return;
+  const mapped = keyboardActions[event.code];
+  if (!mapped) return;
   event.preventDefault();
-  act(action);
+  act(mapped.action, mapped.detail);
 });
 
 g2.onStatusChange((status) => {
@@ -109,14 +165,23 @@ void g2.init(payload());
 
 function connectController() {
   return startNativeControllerLoop(act, (enabled) => {
-    controllerStatus.textContent = enabled ? 'Manette prête' : 'Active le bridge Android';
+    nativeReady = enabled === true;
+    controllerStatus.textContent = enabled === null
+      ? 'Bridge Android injoignable'
+      : enabled ? 'Manette prête' : 'Accessibilité du bridge désactivée';
   });
 }
 
-let disconnectController = connectController();
-window.addEventListener('pagehide', () => disconnectController());
+let controller = connectController();
+window.addEventListener('pagehide', () => controller.stop());
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted) disconnectController = connectController();
+  if (event.persisted) controller = connectController();
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) controller.reconnect();
+});
+window.addEventListener('focus', () => {
+  if (!nativeReady) controller.reconnect();
 });
 
 void (async () => {

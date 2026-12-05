@@ -14,7 +14,7 @@
       </header>
       <label class="import">Ouvrir un EPUB <input id="book-file" type="file" accept=".epub,application/epub+zip"></label>
       <p id="notice" role="status">Choisis un EPUB sans DRM. Il reste sur ce téléphone.</p>
-      <section id="book" hidden aria-labelledby="book-title">
+      <section id="book" hidden tabindex="-1" aria-labelledby="book-title">
         <h2 id="book-title"></h2>
         <p id="book-page" aria-live="polite"></p>
         <nav aria-label="Commandes de lecture">
@@ -22,7 +22,12 @@
           <button id="next" type="button">Suivante</button>
           <button id="display" type="button">Masquer l’affichage</button>
         </nav>
-        <p class="controls">Manette <kbd>↑</kbd> <kbd>↓</kbd> pour changer de page · <kbd>R</kbd> pour masquer ou rétablir l’affichage.</p>
+        <form id="jump">
+          <label for="jump-page">Aller à la page</label>
+          <input id="jump-page" type="number" inputmode="numeric" min="1" step="1" required>
+          <button type="submit">Aller</button>
+        </form>
+        <p class="controls">Manette <kbd>L</kbd> / <kbd>R</kbd> (ou <kbd>↑</kbd> <kbd>↓</kbd>) pour changer de page · <kbd>+</kbd> / <kbd>−</kbd> (ou appui long <kbd>R2</kbd>) pour masquer ou rétablir l’affichage.</p>
       </section>
     </main>
     <script type="module" src="../src/reader/main.ts"></script>
